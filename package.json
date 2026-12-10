@@ -1,0 +1,55 @@
+{
+  "name": "tikeo",
+  "productName": "Tikeo",
+  "version": "0.1.0",
+  "description": "Tikeo - TPV táctil para restaurantes (mesas, comandas y cobros)",
+  "main": "electron/main.js",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "dev": "concurrently -k -n client,app -c magenta,green \"vite\" \"wait-on tcp:5173 && electron . --dev\"",
+    "build": "vite build",
+    "start": "vite build && electron .",
+    "server": "node server/standalone.js",
+    "test": "node --test test/",
+    "dist": "vite build && electron-builder --win --x64"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.4.2",
+    "wait-on": "^9.5.1"
+  },
+  "build": {
+    "appId": "com.tikeo.tpv",
+    "productName": "Tikeo",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**",
+      "server/**",
+      "client/dist/**",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Tikeo TPV"
+    }
+  }
+}

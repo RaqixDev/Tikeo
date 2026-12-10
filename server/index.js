@@ -1,0 +1,308 @@
+// Servidor de Tikeo: API REST + WebSocket + interfaz web.
+// Corre dentro de la app de escritorio (Electron) en el TPV y escucha en la red local,
+// para que los comanderos Android (u otros terminales) puedan conectarse por WiFi.
+const http = require('node:http');
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+const express = require('express');
+const { abrirBaseDatos } = require('./db');
+const { Eventos } = require('./eventos');
+const { Impresion } = require('./services/impresion');
+const { ServicioPedidos, exigirRol } = require('./services/pedidos');
+const { ServicioCaja } = require('./services/caja');
+const { montarCrud } = require('./crud');
+const { comprobarPin, nuevoToken, err, ErrorApi, entero, texto } = require('./util');
+
+const VERSION_API = 1;
+
+function ipsLocales() {
+  return Object.values(os.networkInterfaces())
+    .flat()
+    .filter((i) => i && i.family === 'IPv4' && !i.internal)
+    .map((i) => i.address);
+}
+
+async function crearServidor({
+  ficheroDb,
+  puerto = 3001,
+  host = '0.0.0.0',
+  carpetaCliente = null,
+  carpetaBackups = null,
+  imprimirWindows = null,
+  datosDemo = true,
+  log = console.log,
+} = {}) {
+  const db = abrirBaseDatos(ficheroDb, { datosDemo });
+  const eventos = new Eventos();
+  const impresion = new Impresion({ imprimirWindows, alAviso: (m) => { log(m); eventos.emitir('aviso', { mensaje: m }); } });
+  const pedidos = new ServicioPedidos(db, impresion, eventos);
+  const caja = new ServicioCaja(db, impresion, eventos, pedidos);
+
+  // ---------- Sesiones ----------
+  const validarToken = (token) => {
+    if (!token) return null;
+    const s = db.get(
+      `SELECT s.token, s.dispositivo_id, u.id, u.nombre, u.rol, u.color FROM sesiones s
+       JOIN usuarios u ON u.id = s.usuario_id WHERE s.token = ? AND u.activo = 1`,
+      token
+    );
+    return s || null;
+  };
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '2mb' }));
+
+  // CORS abierto en la red local (comanderos, futuras apps web)
+  app.use('/api', (req, res, next) => {
+    res.set('Access-Control-Allow-Origin', '*');
+    res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Dispositivo');
+    res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+  });
+
+  const api = express.Router();
+
+  // ---------- Rutas públicas ----------
+  api.get('/info', (req, res) => {
+    const cfg = db.getConfig();
+    res.json({ app: 'Tikeo', version_api: VERSION_API, negocio: cfg.negocio_nombre, ips: ipsLocales(), puerto: servidor.puerto });
+  });
+
+  // Lista de usuarios para la pantalla de acceso (sin datos sensibles)
+  api.get('/auth/usuarios', (req, res) => {
+    res.json(db.all('SELECT id, nombre, color, rol FROM usuarios WHERE activo = 1 ORDER BY nombre'));
+  });
+
+  // { pin, usuario_id?, dispositivo_id?, dispositivo_nombre?, dispositivo_tipo? }
+  api.post('/auth/login', (req, res) => {
+    const { pin, usuario_id } = req.body || {};
+    if (!pin) throw err.peticion('Introduce el PIN');
+    const candidatos = usuario_id
+      ? db.all('SELECT * FROM usuarios WHERE id = ? AND activo = 1', Number(usuario_id))
+      : db.all('SELECT * FROM usuarios WHERE activo = 1');
+    const u = candidatos.find((c) => comprobarPin(pin, c.pin_hash));
+    if (!u) throw err.noAutorizado('PIN incorrecto');
+
+    let dispositivoId = entero(req.body.dispositivo_id, 'dispositivo_id', { opcional: true });
+    if (dispositivoId) {
+      const d = db.get('SELECT * FROM dispositivos WHERE id = ?', dispositivoId);
+      if (!d) dispositivoId = null;
+      else if (!d.activo) throw err.prohibido('Este terminal está desactivado. Consulta con el administrador.');
+    }
+    if (!dispositivoId) {
+      const nombre = texto(req.body.dispositivo_nombre, 'dispositivo_nombre', { opcional: true, max: 60 }) || `Terminal ${req.ip}`;
+      const tipo = ['tpv', 'comandero', 'otro'].includes(req.body.dispositivo_tipo) ? req.body.dispositivo_tipo : 'comandero';
+      dispositivoId = db.run('INSERT INTO dispositivos (nombre, tipo) VALUES (?, ?)', nombre, tipo).id;
+    }
+    db.run("UPDATE dispositivos SET ultimo_acceso = datetime('now','localtime'), ultima_ip = ? WHERE id = ?", req.ip, dispositivoId);
+    const token = nuevoToken();
+    db.run('INSERT INTO sesiones (token, usuario_id, dispositivo_id) VALUES (?, ?, ?)', token, u.id, dispositivoId);
+    // limpieza de sesiones antiguas
+    db.run("DELETE FROM sesiones WHERE ultimo_uso < datetime('now','localtime','-30 days')");
+    res.json({ token, dispositivo_id: dispositivoId, usuario: { id: u.id, nombre: u.nombre, rol: u.rol, color: u.color } });
+  });
+
+  // ---------- Autenticación ----------
+  api.use((req, res, next) => {
+    const token = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const s = validarToken(token);
+    if (!s) throw err.noAutorizado();
+    db.run("UPDATE sesiones SET ultimo_uso = datetime('now','localtime') WHERE token = ?", token);
+    req.ctx = { usuario: { id: s.id, nombre: s.nombre, rol: s.rol, color: s.color }, dispositivo_id: s.dispositivo_id, token };
+    next();
+  });
+
+  api.post('/auth/logout', (req, res) => {
+    db.run('DELETE FROM sesiones WHERE token = ?', req.ctx.token);
+    res.json({ ok: true });
+  });
+  api.get('/auth/yo', (req, res) => res.json(req.ctx));
+
+  // ---------- Catálogo completo (pensado para la sincronización de comanderos) ----------
+  // GET /api/catalogo?desde=YYYY-MM-DD HH:MM:SS  -> solo lo modificado desde esa fecha (incluye desactivados)
+  api.get('/catalogo', (req, res) => {
+    const desde = req.query.desde;
+    const sel = (tabla, activo, orden) =>
+      desde
+        ? db.all(`SELECT * FROM ${tabla} WHERE actualizado_en > ? ORDER BY ${orden}`, desde)
+        : db.all(`SELECT * FROM ${tabla} WHERE ${activo} = 1 ORDER BY ${orden}`);
+    const productos = sel('productos', 'activo', 'orden, nombre');
+    const rel = db.all('SELECT producto_id, grupo_id FROM producto_grupos_modificadores');
+    for (const p of productos) p.grupos_modificadores = rel.filter((r) => r.producto_id === p.id).map((r) => r.grupo_id);
+    res.json({
+      generado_en: db.get("SELECT datetime('now','localtime') AS t").t,
+      incremental: !!desde,
+      familias: sel('familias', 'activa', 'orden, nombre'),
+      productos,
+      grupos_modificadores: sel('grupos_modificadores', 'activo', 'orden, nombre'),
+      modificadores: sel('modificadores', 'activo', 'grupo_id, orden, nombre'),
+      impuestos: sel('impuestos', 'activo', 'porcentaje'),
+      metodos_pago: sel('metodos_pago', 'activo', 'orden, nombre'),
+    });
+  });
+
+  // ---------- Sala: zonas + mesas con el estado de su cuenta ----------
+  api.get('/sala', (req, res) => {
+    const zonas = db.all('SELECT * FROM zonas WHERE activa = 1 ORDER BY orden, nombre');
+    const mesas = db.all(
+      `SELECT m.*, p.id AS pedido_id, p.total, p.comensales, p.abierto_en, p.cuenta_impresa, p.version,
+              u.nombre AS usuario_nombre, u.color AS usuario_color,
+              (SELECT COUNT(*) FROM lineas_pedido l WHERE l.pedido_id = p.id AND l.estado = 'pendiente') AS pendientes,
+              (SELECT COALESCE(SUM(importe),0) FROM pagos WHERE pedido_id = p.id) AS pagado
+       FROM mesas m
+       LEFT JOIN pedidos p ON p.mesa_id = m.id AND p.estado = 'abierto'
+       LEFT JOIN usuarios u ON u.id = p.usuario_id
+       WHERE m.activa = 1 ORDER BY m.zona_id, m.id`
+    );
+    const sinMesa = db.all(
+      `SELECT p.id AS pedido_id, p.nombre, p.total, p.abierto_en, p.version, u.nombre AS usuario_nombre
+       FROM pedidos p LEFT JOIN usuarios u ON u.id = p.usuario_id
+       WHERE p.estado = 'abierto' AND p.mesa_id IS NULL ORDER BY p.abierto_en`
+    );
+    res.json({ zonas: zonas.map((z) => ({ ...z, mesas: mesas.filter((m) => m.zona_id === z.id) })), sin_mesa: sinMesa });
+  });
+
+  // ---------- Pedidos ----------
+  const id = (req) => entero(req.params.id, 'id');
+  api.get('/pedidos', (req, res) => res.json(req.query.estado === 'cerrado' ? pedidos.historial(req.query) : pedidos.listarAbiertos()));
+  api.post('/pedidos', (req, res) => res.status(201).json(pedidos.crear(req.body || {}, req.ctx)));
+  api.get('/pedidos/:id', (req, res) => res.json(pedidos.obtener(id(req))));
+  api.patch('/pedidos/:id', (req, res) => res.json(pedidos.actualizar(id(req), req.body || {}, req.ctx)));
+  api.post('/pedidos/:id/lineas', (req, res) => res.json(pedidos.agregarLineas(id(req), req.body?.lineas, req.ctx)));
+  api.patch('/pedidos/:id/lineas/:linea', (req, res) =>
+    res.json(pedidos.modificarLinea(entero(req.params.linea, 'linea'), req.body || {}, req.ctx)));
+  api.delete('/pedidos/:id/lineas/:linea', (req, res) =>
+    res.json(pedidos.eliminarLinea(entero(req.params.linea, 'linea'), req.query.motivo || req.body?.motivo, req.ctx)));
+  api.post('/pedidos/:id/enviar', async (req, res) => res.json(await pedidos.enviarCocina(id(req), req.ctx)));
+  api.post('/pedidos/:id/mover', (req, res) => res.json(pedidos.mover(id(req), req.body || {}, req.ctx)));
+  api.post('/pedidos/:id/cuenta', async (req, res) => res.json(await pedidos.imprimirCuenta(id(req), req.ctx)));
+  api.post('/pedidos/:id/cobrar', async (req, res) => res.json(await pedidos.cobrar(id(req), req.body || {}, req.ctx)));
+  api.post('/pedidos/:id/anular', (req, res) => res.json(pedidos.anular(id(req), req.body?.motivo, req.ctx)));
+  api.post('/pedidos/:id/rectificar', (req, res) => res.json(pedidos.rectificar(id(req), req.body || {}, req.ctx)));
+  api.get('/pedidos/:id/ticket', (req, res) => {
+    const p = pedidos.obtener(id(req));
+    res.json({ texto: pedidos.textoTicket(p, { proforma: p.estado === 'abierto' }) });
+  });
+  api.post('/pedidos/:id/reimprimir', async (req, res) => {
+    const p = pedidos.obtener(id(req));
+    const txt = pedidos.textoTicket(p, { proforma: p.estado === 'abierto' });
+    res.json({ texto: txt, ...(await impresion.imprimir(pedidos.impresoraTickets(), txt)) });
+  });
+  api.post('/cajon', async (req, res) => {
+    pedidos.auditar(req.ctx, 'abrir_cajon', null, null, null);
+    res.json(await pedidos.abrirCajon());
+  });
+
+  // ---------- Caja ----------
+  api.get('/caja', (req, res) => res.json(caja.actual()));
+  api.post('/caja/abrir', (req, res) => res.json(caja.abrir(req.body || {}, req.ctx)));
+  api.post('/caja/movimientos', (req, res) => res.json(caja.movimiento(req.body || {}, req.ctx)));
+  api.post('/caja/cerrar', async (req, res) => res.json(await caja.cerrar(req.body || {}, req.ctx)));
+  api.get('/caja/turnos', (req, res) => {
+    exigirRol(req.ctx, 'encargado', 'ver los turnos');
+    res.json(caja.listarTurnos());
+  });
+  api.get('/caja/turnos/:id/informe', (req, res) => {
+    exigirRol(req.ctx, 'encargado', 'ver informes');
+    const t = db.get('SELECT * FROM turnos WHERE id = ?', id(req));
+    if (!t) throw err.noEncontrado('Turno no encontrado');
+    const inf = t.resumen_json ? JSON.parse(t.resumen_json) : caja.informe(t.id);
+    res.json({ informe: inf, texto: caja.textoInforme(t, inf, t.cerrado_en ? 'Z' : 'X') });
+  });
+  api.post('/caja/turnos/:id/imprimir', async (req, res) => {
+    const t = db.get('SELECT * FROM turnos WHERE id = ?', id(req));
+    if (!t) throw err.noEncontrado('Turno no encontrado');
+    const inf = t.resumen_json ? JSON.parse(t.resumen_json) : caja.informe(t.id);
+    res.json(await impresion.imprimir(pedidos.impresoraTickets(), caja.textoInforme(t, inf, t.cerrado_en ? 'Z' : 'X')));
+  });
+
+  // ---------- Configuración ----------
+  api.get('/config', (req, res) => res.json(db.getConfig()));
+  api.put('/config', (req, res) => {
+    exigirRol(req.ctx, 'admin', 'cambiar la configuración');
+    const editables = [
+      'negocio_nombre', 'negocio_razon_social', 'negocio_nif', 'negocio_direccion', 'negocio_telefono',
+      'ticket_cabecera', 'ticket_pie', 'ticket_serie', 'pedir_comensales', 'imprimir_ticket_al_cobrar', 'enviar_cocina_al_salir',
+    ];
+    db.tx(() => { for (const k of editables) if (req.body?.[k] !== undefined) db.setConfig(k, req.body[k]); });
+    eventos.emitir('config', {});
+    res.json(db.getConfig());
+  });
+
+  api.post('/backup', (req, res) => {
+    exigirRol(req.ctx, 'admin', 'hacer copias de seguridad');
+    if (!carpetaBackups) throw err.peticion('Copias de seguridad no configuradas');
+    const sello = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+    const destino = path.join(carpetaBackups, `tikeo-${sello}.db`);
+    db.backup(destino);
+    res.json({ ok: true, fichero: destino });
+  });
+
+  api.get('/auditoria', (req, res) => {
+    exigirRol(req.ctx, 'encargado', 'ver el registro de acciones');
+    res.json(db.all(
+      `SELECT a.*, u.nombre AS usuario_nombre FROM auditoria a LEFT JOIN usuarios u ON u.id = a.usuario_id
+       ORDER BY a.id DESC LIMIT 300`));
+  });
+
+  api.post('/impresoras/:id/prueba', async (req, res) => {
+    exigirRol(req.ctx, 'admin', 'probar impresoras');
+    const imp = db.get('SELECT * FROM impresoras WHERE id = ?', id(req));
+    if (!imp) throw err.noEncontrado('Impresora no encontrada');
+    const ancho = imp.ancho_caracteres;
+    const txt = ['Tikeo - pagina de prueba', '-'.repeat(ancho), `Impresora: ${imp.nombre}`, `Ancho: ${ancho} caracteres`,
+      'Acentos: áéíóú ñÑ ¿? ¡! €', '1234567890'.repeat(Math.ceil(ancho / 10)).slice(0, ancho), '-'.repeat(ancho)].join('\n');
+    res.json(await impresion.imprimir({ ...imp, activa: 1 }, txt));
+  });
+
+  montarCrud(api, { db, eventos });
+
+  app.use('/api', api);
+  app.use('/api', (req, res) => res.status(404).json({ error: 'Ruta no encontrada', codigo: 'no_encontrado' }));
+
+  // Interfaz web (la misma que usa el TPV): también accesible desde un navegador de la red local.
+  if (carpetaCliente && fs.existsSync(carpetaCliente)) {
+    app.use(express.static(carpetaCliente));
+    app.get(/^\/(?!api|ws).*/, (req, res) => res.sendFile(path.join(carpetaCliente, 'index.html')));
+  }
+
+  // Errores -> JSON { error, codigo }
+  app.use((e, req, res, next) => {
+    if (e instanceof ErrorApi) return res.status(e.estado).json({ error: e.message, codigo: e.codigo });
+    if (e.type === 'entity.parse.failed') return res.status(400).json({ error: 'JSON no válido', codigo: 'peticion_invalida' });
+    if (String(e.message).includes('UNIQUE constraint failed: pedidos.mesa_id'))
+      return res.status(409).json({ error: 'La mesa ya tiene una cuenta abierta', codigo: 'conflicto' });
+    if (String(e.message).includes('FOREIGN KEY constraint failed'))
+      return res.status(400).json({ error: 'Referencia a un elemento que no existe', codigo: 'peticion_invalida' });
+    log('Error en', req.method, req.url, e);
+    res.status(500).json({ error: 'Error interno del servidor', codigo: 'error_interno' });
+  });
+
+  const httpServer = http.createServer(app);
+  eventos.conectar(httpServer, validarToken);
+
+  const servidor = {
+    app, db, eventos, pedidos, caja, puerto,
+    ips: ipsLocales,
+    cerrar: () => new Promise((resolve) => {
+      eventos.cerrar();
+      httpServer.close(() => { db.close(); resolve(); });
+      httpServer.closeAllConnections?.();
+    }),
+  };
+
+  await new Promise((resolve, reject) => {
+    httpServer.once('error', reject);
+    httpServer.listen(puerto, host, () => {
+      servidor.puerto = httpServer.address().port;
+      resolve();
+    });
+  });
+  log(`Tikeo escuchando en http://localhost:${servidor.puerto}  (red local: ${ipsLocales().map((ip) => `http://${ip}:${servidor.puerto}`).join(', ') || '-'})`);
+  return servidor;
+}
+
+module.exports = { crearServidor, VERSION_API };

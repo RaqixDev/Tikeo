@@ -1,0 +1,95 @@
+# Tikeo
+
+TPV táctil para restaurantes: mesas, comandas, cobros y caja.
+
+La primera versión es la aplicación para el TPV Windows. La base de datos y la API están preparadas para que más adelante se conecten **comanderos Android por WiFi**.
+
+## Funciones
+
+- **Sala**: zonas (salón, terraza…) con un plano editable de mesas. Cada mesa muestra su estado: libre, ocupada, cuenta pedida o con productos sin enviar a cocina. También indica el importe, los comensales y el tiempo que lleva abierta.
+- **Comandas**: familias de colores, búsqueda por nombre o código de barras, multiplicador ×2…×5, modificadores (obligatorios u opcionales, con suplemento), notas para cocina, productos de precio libre y productos «varios».
+- **Cocina**: «Enviar» imprime una comanda en cada impresora (cocina, barra…) según la familia o el producto.
+- **Gestión de cuentas**: mover y juntar mesas, traspasar productos, dividir la cuenta por productos o a partes iguales, descuentos, anulaciones con motivo y proforma («cuenta»).
+- **Cobro**: efectivo con cálculo del cambio y botones de billetes, tarjeta, Bizum u otras formas de pago, pago mixto y pagos a cuenta.
+- **Tickets**: facturas simplificadas con numeración correlativa por serie y desglose de IVA. Historial por día, reimpresión y devoluciones mediante ticket rectificativo.
+- **Caja**: apertura con fondo, entradas y salidas de efectivo, informe X y cierre Z con arqueo. El informe desglosa las ventas por forma de pago, familia, IVA, camarero y producto.
+- **Usuarios** con PIN y tres roles (camarero, encargado, administrador), y un **registro de acciones** sensibles.
+- **Impresoras**: térmicas ESC/POS en red (IP:9100, con apertura de cajón) o cualquier impresora instalada en Windows.
+- **Copia de seguridad** automática diaria (se conservan las últimas 30) y manual.
+
+## Arquitectura
+
+```
+┌──────────────── TPV Windows (Electron) ────────────────┐
+│  Interfaz táctil (React)  ◄──HTTP/WS──►  Servidor Node  │
+│                                          Express + ws   │
+│                                          SQLite (WAL)   │
+└──────────────────────────────▲──────────────────────────┘
+                               │ WiFi: http://IP:3001/api + ws://IP:3001/ws
+                ┌──────────────┴──────────────┐
+         Comanderos Android            Tablets/otros PCs (navegador)
+```
+
+- **El servidor va dentro del TPV.** Es el único proceso que escribe en la base de datos. Todos los terminales, incluida la pantalla del propio TPV, usan la misma API REST, así que no hay conflictos de escritura.
+- **Tiempo real**: cada cambio se notifica por WebSocket. Si un comandero añade algo a una mesa, el TPV lo ve al instante, y al revés.
+- **Base de datos**: SQLite mediante el módulo `node:sqlite` integrado en Node/Electron, sin dependencias nativas que compilar. Los importes se guardan en céntimos. Las tablas del catálogo llevan `actualizado_en`, para que un comandero descargue solo los cambios. Los pedidos llevan `version`, para detectar ediciones simultáneas. Las migraciones están versionadas en [server/db/schema.js](server/db/schema.js).
+- **La interfaz es web**: cualquier tablet o PC de la red puede abrir `http://IP-del-TPV:3001` en el navegador y usarla como TPV secundario o comandero provisional.
+
+La referencia completa de la API para los comanderos está en [docs/API.md](docs/API.md).
+
+## Uso
+
+Requisitos: Node.js 22 o superior (probado con Node 26).
+
+```bash
+npm install
+npm start          # compila la interfaz y abre la app de escritorio
+npm run dev        # desarrollo: Vite con recarga en caliente + Electron
+npm run server     # solo el servidor, sin ventana (http://localhost:3001)
+npm test           # tests de la API
+npm run dist       # genera el instalador de Windows en release/
+```
+
+**Usuarios de ejemplo** (se crean la primera vez, junto con una carta de demostración):
+
+| Usuario | PIN | Rol |
+|---|---|---|
+| Administrador | 1234 | admin |
+| Marta | 3333 | encargado |
+| Laura | 1111 | camarero |
+| Carlos | 2222 | camarero |
+
+Cambia o desactiva estos usuarios en **Gestión → Usuarios** antes de usar Tikeo en un local real.
+
+### Datos y configuración del puesto
+
+Están en `%APPDATA%\tikeo\`:
+
+- `tikeo.db`: la base de datos.
+- `backups\`: las copias de seguridad.
+- `tikeo.config.json`: el puerto (`3001` por defecto), si se abre a pantalla completa y la carpeta de datos.
+
+Teclas: **F11** activa o desactiva la pantalla completa. **Ctrl+Shift+I** abre las herramientas de desarrollo.
+
+La primera vez que arranca, Windows pregunta si permite a Tikeo usar la red. Acéptalo para **redes privadas**, o los comanderos no podrán conectarse.
+
+## Estructura
+
+```
+electron/        app de escritorio: arranque, ventana, impresión en Windows, copias
+server/          API REST + WebSocket
+  db/            esquema, migraciones y datos iniciales
+  services/      lógica de pedidos, caja e impresión (ESC/POS)
+  crud.js        mantenimiento genérico de tablas
+client/src/      interfaz táctil (React)
+  pantallas/     Login, Sala, Pedido, Cobro, Caja, Tickets, admin/
+docs/API.md      contrato de la API para comanderos
+test/            tests de integración de la API
+```
+
+## Pendiente / próximos pasos
+
+- **Comandero Android**: usará la API y los eventos documentados en `docs/API.md`.
+- **Verifactu (AEAT)**: el software de facturación tendrá que cumplir el Reglamento de Verifactu. Hoy los tickets ya se numeran de forma correlativa, no se pueden modificar una vez cobrados y se corrigen con rectificativos. Falta el encadenamiento con huella (hash), el código QR y el envío de registros a la AEAT.
+- Pantalla de cocina (KDS) como alternativa a la impresora de comandas.
+- Reservas, inventario y escandallos, informes por rangos de fechas y exportación a Excel.

@@ -1,0 +1,566 @@
+const { err, entero, numero, texto, ahora } = require('../util');
+const { textoTicket, textoComanda } = require('./impresion');
+
+const ROLES = { camarero: 1, encargado: 2, admin: 3 };
+const tieneRol = (ctx, rol) => ROLES[ctx.usuario.rol] >= ROLES[rol];
+function exigirRol(ctx, rol, accion) {
+  if (!tieneRol(ctx, rol)) throw err.prohibido(`Solo un ${rol} puede ${accion}`);
+}
+
+class ServicioPedidos {
+  constructor(db, impresion, eventos) {
+    this.db = db;
+    this.impresion = impresion;
+    this.eventos = eventos;
+  }
+
+  // ---------- Lectura ----------
+
+  obtener(id) {
+    const p = this.db.get(
+      `SELECT p.*, m.nombre AS mesa_nombre, m.zona_id, u.nombre AS usuario_nombre,
+              r.serie || '-' || printf('%06d', r.numero) AS rectifica
+       FROM pedidos p
+       LEFT JOIN mesas m ON m.id = p.mesa_id
+       LEFT JOIN usuarios u ON u.id = p.usuario_id
+       LEFT JOIN pedidos r ON r.id = p.rectifica_pedido_id
+       WHERE p.id = ?`,
+      id
+    );
+    if (!p) throw err.noEncontrado('Pedido no encontrado');
+    p.lineas = this.db
+      .all(
+        `SELECT l.*, u.nombre AS usuario_nombre FROM lineas_pedido l
+         LEFT JOIN usuarios u ON u.id = l.usuario_id WHERE l.pedido_id = ? ORDER BY l.id`,
+        id
+      )
+      .map((l) => ({ ...l, modificadores: l.modificadores_json ? JSON.parse(l.modificadores_json) : [] }));
+    for (const l of p.lineas) delete l.modificadores_json;
+    p.pagos = this.db.all('SELECT * FROM pagos WHERE pedido_id = ? ORDER BY id', id);
+    p.pagado = p.pagos.reduce((s, x) => s + x.importe, 0);
+    p.pendiente = p.total - p.pagado;
+    return p;
+  }
+
+  listarAbiertos() {
+    return this.db.all(
+      `SELECT p.id, p.mesa_id, p.nombre, p.total, p.comensales, p.abierto_en, p.cuenta_impresa, p.version,
+              m.nombre AS mesa_nombre, u.nombre AS usuario_nombre
+       FROM pedidos p LEFT JOIN mesas m ON m.id = p.mesa_id LEFT JOIN usuarios u ON u.id = p.usuario_id
+       WHERE p.estado = 'abierto' ORDER BY p.abierto_en`
+    );
+  }
+
+  historial({ desde, hasta, turno_id, limite = 200 } = {}) {
+    const cond = ["p.estado IN ('cobrado','anulado')"];
+    const params = [];
+    if (turno_id) { cond.push('p.turno_id = ?'); params.push(turno_id); }
+    if (desde) { cond.push('p.cerrado_en >= ?'); params.push(desde); }
+    if (hasta) { cond.push('p.cerrado_en <= ?'); params.push(hasta); }
+    params.push(Math.min(Number(limite) || 200, 1000));
+    return this.db.all(
+      `SELECT p.id, p.serie, p.numero, p.estado, p.total, p.cerrado_en, p.mesa_id, p.nombre, p.rectifica_pedido_id,
+              m.nombre AS mesa_nombre, u.nombre AS usuario_nombre,
+              (SELECT group_concat(metodo_nombre, ', ') FROM pagos WHERE pedido_id = p.id) AS metodos,
+              EXISTS (SELECT 1 FROM pedidos r WHERE r.rectifica_pedido_id = p.id) AS rectificado
+       FROM pedidos p LEFT JOIN mesas m ON m.id = p.mesa_id LEFT JOIN usuarios u ON u.id = p.usuario_id
+       WHERE ${cond.join(' AND ')} ORDER BY p.cerrado_en DESC, p.id DESC LIMIT ?`,
+      ...params
+    );
+  }
+
+  // ---------- Helpers ----------
+
+  abierto(id) {
+    const p = this.db.get('SELECT * FROM pedidos WHERE id = ?', id);
+    if (!p) throw err.noEncontrado('Pedido no encontrado');
+    if (p.estado !== 'abierto') throw err.conflicto('El pedido ya está cerrado');
+    return p;
+  }
+
+  comprobarVersion(p, version) {
+    if (version != null && Number(version) !== p.version)
+      throw err.conflicto('El pedido ha sido modificado desde otro terminal. Actualiza y vuelve a intentarlo.');
+  }
+
+  recalcular(id) {
+    const p = this.db.get('SELECT descuento_pct FROM pedidos WHERE id = ?', id);
+    const { subtotal } = this.db.get(
+      `SELECT COALESCE(SUM(ROUND(precio_unitario * cantidad)), 0) AS subtotal
+       FROM lineas_pedido WHERE pedido_id = ? AND estado != 'anulado'`,
+      id
+    );
+    const descuento = Math.round((subtotal * p.descuento_pct) / 100);
+    this.db.run(
+      `UPDATE pedidos SET subtotal = ?, descuento = ?, total = ?, version = version + 1,
+       actualizado_en = datetime('now','localtime') WHERE id = ?`,
+      subtotal, descuento, subtotal - descuento, id
+    );
+  }
+
+  auditar(ctx, accion, entidad, entidadId, detalle) {
+    this.db.run(
+      'INSERT INTO auditoria (usuario_id, dispositivo_id, accion, entidad, entidad_id, detalle) VALUES (?,?,?,?,?,?)',
+      ctx.usuario.id, ctx.dispositivo_id, accion, entidad, entidadId,
+      typeof detalle === 'string' ? detalle : JSON.stringify(detalle ?? null)
+    );
+  }
+
+  notificar(...ids) {
+    for (const id of new Set(ids.filter(Boolean))) {
+      const p = this.db.get('SELECT id, mesa_id, estado, version FROM pedidos WHERE id = ?', id);
+      this.eventos.emitir('pedido', p || { id, estado: 'eliminado' });
+    }
+    this.eventos.emitir('sala', {});
+  }
+
+  turnoAbierto() {
+    return this.db.get('SELECT * FROM turnos WHERE cerrado_en IS NULL ORDER BY id DESC LIMIT 1');
+  }
+
+  // ---------- Operaciones ----------
+
+  crear(datos, ctx) {
+    const mesaId = entero(datos.mesa_id, 'mesa_id', { opcional: true });
+    const id = this.db.tx(() => {
+      if (mesaId) {
+        const mesa = this.db.get('SELECT id, activa FROM mesas WHERE id = ?', mesaId);
+        if (!mesa || !mesa.activa) throw err.noEncontrado('Mesa no encontrada');
+        const existente = this.db.get("SELECT id FROM pedidos WHERE mesa_id = ? AND estado = 'abierto'", mesaId);
+        if (existente) return existente.id; // ya abierta: se reutiliza
+      }
+      return this.db.run(
+        'INSERT INTO pedidos (mesa_id, nombre, comensales, usuario_id, dispositivo_id, notas) VALUES (?,?,?,?,?,?)',
+        mesaId,
+        texto(datos.nombre, 'nombre', { opcional: true, max: 60 }),
+        entero(datos.comensales, 'comensales', { min: 0, opcional: true }) || 0,
+        ctx.usuario.id,
+        ctx.dispositivo_id,
+        texto(datos.notas, 'notas', { opcional: true, max: 500 })
+      ).id;
+    });
+    this.notificar(id);
+    return this.obtener(id);
+  }
+
+  actualizar(id, datos, ctx) {
+    this.db.tx(() => {
+      const p = this.abierto(id);
+      this.comprobarVersion(p, datos.version);
+      if (datos.comensales !== undefined)
+        this.db.run('UPDATE pedidos SET comensales = ? WHERE id = ?', entero(datos.comensales, 'comensales', { min: 0 }), id);
+      if (datos.nombre !== undefined)
+        this.db.run('UPDATE pedidos SET nombre = ? WHERE id = ?', texto(datos.nombre, 'nombre', { opcional: true, max: 60 }), id);
+      if (datos.notas !== undefined)
+        this.db.run('UPDATE pedidos SET notas = ? WHERE id = ?', texto(datos.notas, 'notas', { opcional: true, max: 500 }), id);
+      if (datos.descuento_pct !== undefined) {
+        const pct = numero(datos.descuento_pct, 'descuento_pct', { min: 0 });
+        if (pct > 100) throw err.peticion('El descuento no puede superar el 100%');
+        if (pct !== p.descuento_pct) {
+          exigirRol(ctx, 'encargado', 'aplicar descuentos');
+          this.db.run('UPDATE pedidos SET descuento_pct = ? WHERE id = ?', pct, id);
+          this.auditar(ctx, 'descuento', 'pedido', id, { pct });
+        }
+      }
+      this.recalcular(id);
+      this.comprobarPagado(id);
+    });
+    this.notificar(id);
+    return this.obtener(id);
+  }
+
+  // lineas: [{ producto_id, cantidad, modificadores: [id...], notas, precio (solo precio libre) }]
+  // También se admiten líneas sin producto ("varios"): { nombre, precio, impuesto_pct }
+  agregarLineas(id, lineas, ctx) {
+    if (!Array.isArray(lineas) || !lineas.length) throw err.peticion('No hay líneas que añadir');
+    this.db.tx(() => {
+      this.abierto(id);
+      for (const l of lineas) {
+        const cantidad = numero(l.cantidad ?? 1, 'cantidad', { min: 0.001 });
+        let nombre, precio, impuestoPct, productoId = null, impresoraId = null, mods = [];
+        if (l.producto_id) {
+          const prod = this.db.get(
+            `SELECT p.*, i.porcentaje AS iva, f.impresora_id AS impresora_familia
+             FROM productos p LEFT JOIN impuestos i ON i.id = p.impuesto_id
+             LEFT JOIN familias f ON f.id = p.familia_id WHERE p.id = ?`,
+            entero(l.producto_id, 'producto_id')
+          );
+          if (!prod || !prod.activo) throw err.noEncontrado('Producto no disponible');
+          productoId = prod.id;
+          nombre = prod.nombre_corto || prod.nombre;
+          precio = prod.precio_libre ? entero(l.precio, 'precio', { min: 0 }) : prod.precio;
+          impuestoPct = prod.iva ?? 0;
+          impresoraId = prod.impresora_id ?? prod.impresora_familia ?? null;
+          mods = this.validarModificadores(prod.id, l.modificadores || []);
+        } else {
+          nombre = texto(l.nombre, 'nombre', { max: 80 });
+          precio = entero(l.precio, 'precio', { min: 0 });
+          impuestoPct = numero(l.impuesto_pct ?? 10, 'impuesto_pct', { min: 0 });
+        }
+        precio += mods.reduce((s, m) => s + m.precio, 0);
+        this.db.run(
+          `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct,
+             modificadores_json, notas, impresora_id, usuario_id, dispositivo_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+          id, productoId, nombre, cantidad, precio, impuestoPct,
+          mods.length ? JSON.stringify(mods) : null,
+          texto(l.notas, 'notas', { opcional: true, max: 200 }),
+          impresoraId, ctx.usuario.id, ctx.dispositivo_id
+        );
+      }
+      this.recalcular(id);
+    });
+    this.notificar(id);
+    return this.obtener(id);
+  }
+
+  validarModificadores(productoId, ids) {
+    const grupos = this.db.all(
+      `SELECT g.* FROM grupos_modificadores g JOIN producto_grupos_modificadores pg ON pg.grupo_id = g.id
+       WHERE pg.producto_id = ? AND g.activo = 1`,
+      productoId
+    );
+    const elegidos = ids.map((mid) => {
+      const m = this.db.get('SELECT id, grupo_id, nombre, precio, activo FROM modificadores WHERE id = ?', entero(mid, 'modificador'));
+      if (!m || !m.activo || !grupos.some((g) => g.id === m.grupo_id)) throw err.peticion('Modificador no válido para este producto');
+      return m;
+    });
+    for (const g of grupos) {
+      const n = elegidos.filter((m) => m.grupo_id === g.id).length;
+      if (g.obligatorio && n === 0) throw err.peticion(`Debes elegir una opción de "${g.nombre}"`);
+      if (!g.multiple && n > 1) throw err.peticion(`Solo puedes elegir una opción de "${g.nombre}"`);
+    }
+    return elegidos.map(({ id, nombre, precio }) => ({ id, nombre, precio }));
+  }
+
+  // Solo las líneas pendientes (no enviadas a cocina) se modifican libremente.
+  modificarLinea(lineaId, datos, ctx) {
+    const l = this.db.get('SELECT * FROM lineas_pedido WHERE id = ?', lineaId);
+    if (!l) throw err.noEncontrado('Línea no encontrada');
+    this.db.tx(() => {
+      this.abierto(l.pedido_id);
+      if (l.estado !== 'pendiente') {
+        if (datos.cantidad !== undefined || datos.precio !== undefined)
+          throw err.conflicto('La línea ya se envió a cocina: anúlala o añade una nueva');
+      }
+      if (datos.cantidad !== undefined)
+        this.db.run('UPDATE lineas_pedido SET cantidad = ? WHERE id = ?', numero(datos.cantidad, 'cantidad', { min: 0.001 }), lineaId);
+      if (datos.notas !== undefined)
+        this.db.run('UPDATE lineas_pedido SET notas = ? WHERE id = ?', texto(datos.notas, 'notas', { opcional: true, max: 200 }), lineaId);
+      if (datos.precio !== undefined) {
+        exigirRol(ctx, 'encargado', 'cambiar precios');
+        this.db.run('UPDATE lineas_pedido SET precio_unitario = ? WHERE id = ?', entero(datos.precio, 'precio', { min: 0 }), lineaId);
+        this.auditar(ctx, 'cambio_precio', 'linea', lineaId, { antes: l.precio_unitario, despues: datos.precio });
+      }
+      this.recalcular(l.pedido_id);
+      this.comprobarPagado(l.pedido_id);
+    });
+    this.notificar(l.pedido_id);
+    return this.obtener(l.pedido_id);
+  }
+
+  // Pendiente -> se borra. Enviada -> se anula (queda constancia) y requiere encargado.
+  eliminarLinea(lineaId, motivo, ctx) {
+    const l = this.db.get('SELECT * FROM lineas_pedido WHERE id = ?', lineaId);
+    if (!l) throw err.noEncontrado('Línea no encontrada');
+    this.db.tx(() => {
+      this.abierto(l.pedido_id);
+      if (l.estado === 'pendiente') this.db.run('DELETE FROM lineas_pedido WHERE id = ?', lineaId);
+      else if (l.estado === 'enviado') {
+        exigirRol(ctx, 'encargado', 'anular productos ya enviados a cocina');
+        this.db.run("UPDATE lineas_pedido SET estado = 'anulado', anulado_motivo = ? WHERE id = ?",
+          texto(motivo, 'motivo', { opcional: true }), lineaId);
+        this.auditar(ctx, 'anular_linea', 'linea', lineaId, { nombre: l.nombre, cantidad: l.cantidad, motivo });
+      }
+      this.recalcular(l.pedido_id);
+      this.comprobarPagado(l.pedido_id);
+    });
+    this.notificar(l.pedido_id);
+    return this.obtener(l.pedido_id);
+  }
+
+  comprobarPagado(id) {
+    const p = this.db.get('SELECT total, (SELECT COALESCE(SUM(importe),0) FROM pagos WHERE pedido_id = ?) AS pagado FROM pedidos WHERE id = ?', id, id);
+    if (p.pagado > p.total) throw err.conflicto('El total no puede quedar por debajo de lo ya cobrado a cuenta');
+  }
+
+  // Marca como enviadas las líneas pendientes y manda una comanda a cada impresora.
+  async enviarCocina(id, ctx) {
+    const { pedido, grupos } = this.db.tx(() => {
+      this.abierto(id);
+      const pend = this.db.all("SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente'", id);
+      if (!pend.length) return { pedido: null, grupos: [] };
+      this.db.run(
+        "UPDATE lineas_pedido SET estado = 'enviado', enviado_en = ? WHERE pedido_id = ? AND estado = 'pendiente'",
+        ahora(), id
+      );
+      this.db.run('UPDATE pedidos SET version = version + 1 WHERE id = ?', id);
+      const pedido = this.obtener(id);
+      const ids = new Set(pend.map((x) => x.id));
+      const porImpresora = new Map();
+      for (const l of pedido.lineas.filter((x) => ids.has(x.id) && x.impresora_id)) {
+        if (!porImpresora.has(l.impresora_id)) porImpresora.set(l.impresora_id, []);
+        porImpresora.get(l.impresora_id).push(l);
+      }
+      const grupos = [...porImpresora.entries()].map(([impId, lineas]) => ({
+        impresora: this.db.get('SELECT * FROM impresoras WHERE id = ?', impId),
+        lineas,
+      }));
+      return { pedido, grupos };
+    });
+    if (!pedido) return { enviadas: 0, comandas: [], pedido: this.obtener(id) };
+
+    const comandas = [];
+    for (const g of grupos.filter((x) => x.impresora)) {
+      const txt = textoComanda(pedido, g.lineas, g.impresora, g.impresora.ancho_caracteres);
+      const res = await this.impresion.imprimir(g.impresora, txt);
+      comandas.push({ impresora: g.impresora.nombre, texto: txt, ...res });
+    }
+    this.notificar(id);
+    this.eventos.emitir('comanda', { pedido_id: id, mesa_id: pedido.mesa_id });
+    return { enviadas: pedido.lineas.filter((l) => l.enviado_en).length, comandas, pedido: this.obtener(id) };
+  }
+
+  // Mueve la cuenta a otra mesa. Si la mesa destino tiene cuenta, se juntan.
+  // Con `lineas` solo se trasladan esas líneas (traspaso parcial).
+  mover(id, datos, ctx) {
+    const destinoMesa = entero(datos.mesa_id, 'mesa_id');
+    const lineas = Array.isArray(datos.lineas) && datos.lineas.length ? datos.lineas.map((x) => entero(x, 'línea')) : null;
+    let destinoId;
+    this.db.tx(() => {
+      const p = this.abierto(id);
+      if (p.mesa_id === destinoMesa) throw err.peticion('El pedido ya está en esa mesa');
+      if (this.db.get('SELECT 1 AS x FROM pagos WHERE pedido_id = ?', id) && lineas)
+        throw err.conflicto('No se pueden traspasar líneas de una cuenta con pagos a cuenta');
+      const mesa = this.db.get('SELECT id FROM mesas WHERE id = ? AND activa = 1', destinoMesa);
+      if (!mesa) throw err.noEncontrado('Mesa destino no encontrada');
+      const destino = this.db.get("SELECT id FROM pedidos WHERE mesa_id = ? AND estado = 'abierto'", destinoMesa);
+
+      if (!destino && !lineas) {
+        this.db.run('UPDATE pedidos SET mesa_id = ?, version = version + 1 WHERE id = ?', destinoMesa, id);
+        destinoId = id;
+      } else {
+        destinoId = destino
+          ? destino.id
+          : this.db.run('INSERT INTO pedidos (mesa_id, comensales, usuario_id, dispositivo_id) VALUES (?,?,?,?)',
+              destinoMesa, 0, ctx.usuario.id, ctx.dispositivo_id).id;
+        if (lineas) {
+          for (const lid of lineas)
+            this.db.run('UPDATE lineas_pedido SET pedido_id = ? WHERE id = ? AND pedido_id = ?', destinoId, lid, id);
+        } else {
+          this.db.run('UPDATE lineas_pedido SET pedido_id = ? WHERE pedido_id = ?', destinoId, id);
+          this.db.run('UPDATE pagos SET pedido_id = ? WHERE pedido_id = ?', destinoId, id);
+          this.db.run('UPDATE pedidos SET comensales = comensales + ? WHERE id = ?', p.comensales, destinoId);
+        }
+        this.recalcular(destinoId);
+        const quedan = this.db.get('SELECT COUNT(*) AS n FROM lineas_pedido WHERE pedido_id = ?', id).n;
+        if (!quedan && !this.db.get('SELECT 1 AS x FROM pagos WHERE pedido_id = ?', id)) this.db.run('DELETE FROM pedidos WHERE id = ?', id);
+        else this.recalcular(id);
+      }
+      this.auditar(ctx, 'mover', 'pedido', id, { mesa_destino: destinoMesa, lineas });
+    });
+    this.notificar(id, destinoId);
+    return this.obtener(destinoId);
+  }
+
+  async imprimirCuenta(id, ctx) {
+    this.db.run("UPDATE pedidos SET cuenta_impresa = 1, version = version + 1 WHERE id = ? AND estado = 'abierto'", id);
+    const pedido = this.obtener(id);
+    const texto = this.textoTicket(pedido, { proforma: pedido.estado === 'abierto' });
+    const res = await this.impresion.imprimir(this.impresoraTickets(), texto);
+    this.notificar(id);
+    return { texto, ...res, pedido };
+  }
+
+  impresoraTickets() {
+    return this.db.get('SELECT * FROM impresoras WHERE es_tickets = 1 AND activa = 1 ORDER BY id LIMIT 1');
+  }
+
+  textoTicket(pedido, opts) {
+    const imp = this.impresoraTickets();
+    return textoTicket(pedido, this.db.getConfig(), imp?.ancho_caracteres || 42, opts);
+  }
+
+  // Registra pagos. Si `lineas` viene informado ([{id, cantidad}]), esas líneas se separan en
+  // un ticket nuevo que se cobra entero (dividir cuenta por productos).
+  // Si los pagos no cubren el total, quedan como pago a cuenta (dividir a partes iguales, pago mixto).
+  async cobrar(id, datos, ctx) {
+    const turno = this.turnoAbierto();
+    if (!turno) throw Object.assign(err.conflicto('La caja está cerrada. Abre un turno para poder cobrar.'), { codigo: 'turno_cerrado' });
+    if (!Array.isArray(datos.pagos) || !datos.pagos.length) throw err.peticion('Indica al menos un pago');
+
+    const resultado = this.db.tx(() => {
+      const original = this.abierto(id);
+      this.comprobarVersion(original, datos.version);
+      const objetivoId = datos.lineas?.length ? this.separarLineas(original, datos.lineas, ctx) : id;
+      const p = this.db.get('SELECT * FROM pedidos WHERE id = ?', objetivoId);
+      if (!this.db.get("SELECT 1 AS x FROM lineas_pedido WHERE pedido_id = ? AND estado != 'anulado'", objetivoId))
+        throw err.peticion('El pedido no tiene productos');
+      let pendiente = p.total - this.db.get('SELECT COALESCE(SUM(importe),0) AS s FROM pagos WHERE pedido_id = ?', objetivoId).s;
+      let abrirCajon = false;
+
+      for (const pg of datos.pagos) {
+        if (pendiente <= 0) break;
+        const metodo = this.db.get('SELECT * FROM metodos_pago WHERE id = ? AND activo = 1', entero(pg.metodo_pago_id, 'metodo_pago_id'));
+        if (!metodo) throw err.peticion('Forma de pago no válida');
+        let importe = entero(pg.importe ?? pendiente, 'importe', { min: 1 });
+        let entregado = null, cambio = 0;
+        if (metodo.tipo === 'efectivo') {
+          entregado = entero(pg.entregado ?? importe, 'entregado', { min: 0 });
+          importe = Math.min(importe, pendiente, entregado);
+          cambio = entregado - importe;
+        } else if (importe > pendiente) throw err.peticion(`El importe con ${metodo.nombre} supera lo pendiente`);
+        if (metodo.abre_cajon) abrirCajon = true;
+        this.db.run(
+          `INSERT INTO pagos (pedido_id, metodo_pago_id, metodo_nombre, metodo_tipo, importe, entregado, cambio, usuario_id, turno_id)
+           VALUES (?,?,?,?,?,?,?,?,?)`,
+          objetivoId, metodo.id, metodo.nombre, metodo.tipo, importe, entregado, cambio, ctx.usuario.id, turno.id
+        );
+        pendiente -= importe;
+      }
+
+      let cerrado = false;
+      if (pendiente <= 0) {
+        this.cerrarPedido(objetivoId, turno.id, 'T');
+        cerrado = true;
+      } else {
+        this.db.run('UPDATE pedidos SET version = version + 1 WHERE id = ?', objetivoId);
+      }
+      this.auditar(ctx, 'cobro', 'pedido', objetivoId, { pagos: datos.pagos, cerrado });
+      return { objetivoId, cerrado, abrirCajon };
+    });
+
+    const pedido = this.obtener(resultado.objetivoId);
+    let impresion = null;
+    const cfg = this.db.getConfig();
+    const texto = resultado.cerrado ? this.textoTicket(pedido) : null;
+    const imprimir = datos.imprimir ?? cfg.imprimir_ticket_al_cobrar === '1';
+    const imp = this.impresoraTickets();
+    if (resultado.cerrado && imprimir) impresion = await this.impresion.imprimir(imp, texto, { abrirCajon: resultado.abrirCajon });
+    else if (resultado.abrirCajon) await this.abrirCajon();
+    this.notificar(id, resultado.objetivoId);
+    return { pedido, cerrado: resultado.cerrado, texto_ticket: texto, impresion, pedido_original_id: id };
+  }
+
+  async abrirCajon() {
+    const imp = this.impresoraTickets();
+    if (imp && imp.tipo === 'red') return this.impresion.imprimir(imp, '', { cortar: false, abrirCajon: true });
+    if (imp && imp.tipo === 'windows') return this.impresion.imprimir(imp, '', { abrirCajon: true, soloCajon: true });
+    return { impreso: false };
+  }
+
+  separarLineas(original, lineas, ctx) {
+    if (this.db.get('SELECT 1 AS x FROM pagos WHERE pedido_id = ?', original.id))
+      throw err.conflicto('Esta cuenta ya tiene pagos a cuenta: termina de cobrarla entera');
+    const nombreMesa = original.mesa_id ? this.db.get('SELECT nombre FROM mesas WHERE id = ?', original.mesa_id).nombre : null;
+    const nuevoId = this.db.run(
+      'INSERT INTO pedidos (mesa_id, nombre, usuario_id, dispositivo_id, descuento_pct, abierto_en) VALUES (NULL,?,?,?,?,?)',
+      nombreMesa ? `Mesa ${nombreMesa} (dividida)` : `${original.nombre || 'Venta'} (dividida)`,
+      original.usuario_id, ctx.dispositivo_id, original.descuento_pct, original.abierto_en
+    ).id;
+    for (const sel of lineas) {
+      const l = this.db.get("SELECT * FROM lineas_pedido WHERE id = ? AND pedido_id = ? AND estado != 'anulado'", entero(sel.id, 'línea'), original.id);
+      if (!l) throw err.peticion('Línea no válida para dividir');
+      const cant = numero(sel.cantidad ?? l.cantidad, 'cantidad', { min: 0.001 });
+      if (cant > l.cantidad + 1e-9) throw err.peticion(`Cantidad a cobrar de "${l.nombre}" mayor que la pedida`);
+      if (Math.abs(cant - l.cantidad) < 1e-9) {
+        this.db.run('UPDATE lineas_pedido SET pedido_id = ? WHERE id = ?', nuevoId, l.id);
+      } else {
+        this.db.run('UPDATE lineas_pedido SET cantidad = ? WHERE id = ?', l.cantidad - cant, l.id);
+        this.db.run(
+          `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
+             notas, impresora_id, estado, usuario_id, dispositivo_id, creado_en, enviado_en)
+           SELECT ?, producto_id, nombre, ?, precio_unitario, impuesto_pct, modificadores_json, notas, impresora_id, estado,
+             usuario_id, dispositivo_id, creado_en, enviado_en FROM lineas_pedido WHERE id = ?`,
+          nuevoId, cant, l.id
+        );
+      }
+    }
+    this.recalcular(nuevoId);
+    this.recalcular(original.id);
+    return nuevoId;
+  }
+
+  cerrarPedido(id, turnoId, serie) {
+    const cfg = this.db.getConfig();
+    const serieFinal = serie === 'R' ? `${cfg.ticket_serie || 'T'}R` : cfg.ticket_serie || 'T';
+    const claveUltimo = serie === 'R' ? 'ticket_ultimo_numero_rect' : 'ticket_ultimo_numero';
+    const numeroTicket = Number(cfg[claveUltimo] || 0) + 1;
+    this.db.setConfig(claveUltimo, numeroTicket);
+    this.db.run(
+      `UPDATE pedidos SET estado = 'cobrado', serie = ?, numero = ?, turno_id = ?, cerrado_en = ?,
+       version = version + 1 WHERE id = ?`,
+      serieFinal, numeroTicket, turnoId, ahora(), id
+    );
+    // Las líneas que quedaran sin enviar se dan por servidas.
+    this.db.run("UPDATE lineas_pedido SET estado = 'enviado', enviado_en = COALESCE(enviado_en, ?) WHERE pedido_id = ? AND estado = 'pendiente'", ahora(), id);
+  }
+
+  // Anula una cuenta abierta (nunca cobrada).
+  anular(id, motivo, ctx) {
+    this.db.tx(() => {
+      const p = this.abierto(id);
+      if (this.db.get('SELECT 1 AS x FROM pagos WHERE pedido_id = ?', id)) throw err.conflicto('La cuenta tiene pagos a cuenta: no se puede anular');
+      const enviadas = this.db.get("SELECT COUNT(*) AS n FROM lineas_pedido WHERE pedido_id = ? AND estado = 'enviado'", id).n;
+      if (enviadas) exigirRol(ctx, 'encargado', 'anular cuentas con productos enviados');
+      if (!enviadas && !this.db.get('SELECT 1 AS x FROM lineas_pedido WHERE pedido_id = ?', id)) {
+        this.db.run('DELETE FROM pedidos WHERE id = ?', id); // cuenta vacía: se borra sin más
+        return;
+      }
+      this.db.run("UPDATE pedidos SET estado = 'anulado', anulado_motivo = ?, cerrado_en = ?, version = version + 1 WHERE id = ?",
+        texto(motivo, 'motivo', { opcional: true }), ahora(), id);
+      this.auditar(ctx, 'anular_pedido', 'pedido', id, { motivo, total: p.total });
+    });
+    this.notificar(id);
+    return { ok: true };
+  }
+
+  // Ticket cobrado -> ticket rectificativo con importes negativos (devolución completa).
+  rectificar(id, datos, ctx) {
+    exigirRol(ctx, 'encargado', 'hacer devoluciones');
+    const turno = this.turnoAbierto();
+    if (!turno) throw Object.assign(err.conflicto('La caja está cerrada. Abre un turno para hacer la devolución.'), { codigo: 'turno_cerrado' });
+    const nuevoId = this.db.tx(() => {
+      const p = this.db.get('SELECT * FROM pedidos WHERE id = ?', id);
+      if (!p || p.estado !== 'cobrado') throw err.conflicto('Solo se pueden rectificar tickets cobrados');
+      if (p.rectifica_pedido_id) throw err.conflicto('No se puede rectificar un ticket rectificativo');
+      if (this.db.get('SELECT 1 AS x FROM pedidos WHERE rectifica_pedido_id = ?', id)) throw err.conflicto('Este ticket ya fue rectificado');
+      const nid = this.db.run(
+        `INSERT INTO pedidos (mesa_id, nombre, usuario_id, dispositivo_id, descuento_pct, rectifica_pedido_id, notas, anulado_motivo)
+         VALUES (NULL, ?, ?, ?, ?, ?, ?, ?)`,
+        `Devolución ${p.serie}-${p.numero}`, ctx.usuario.id, ctx.dispositivo_id, p.descuento_pct, id,
+        texto(datos.motivo, 'motivo', { opcional: true }), texto(datos.motivo, 'motivo', { opcional: true })
+      ).id;
+      this.db.run(
+        `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
+           notas, estado, usuario_id, dispositivo_id)
+         SELECT ?, producto_id, nombre, -cantidad, precio_unitario, impuesto_pct, modificadores_json, notas, 'enviado', ?, ?
+         FROM lineas_pedido WHERE pedido_id = ? AND estado != 'anulado'`,
+        nid, ctx.usuario.id, ctx.dispositivo_id, id
+      );
+      this.recalcular(nid);
+      const total = this.db.get('SELECT total FROM pedidos WHERE id = ?', nid).total;
+      // Se devuelve por la misma forma de pago que el original (repartido proporcionalmente).
+      const pagos = this.db.all('SELECT * FROM pagos WHERE pedido_id = ?', id);
+      const totalOriginal = pagos.reduce((s, x) => s + x.importe, 0) || 1;
+      let restante = total;
+      pagos.forEach((pg, i) => {
+        const imp = i === pagos.length - 1 ? restante : Math.round((total * pg.importe) / totalOriginal);
+        restante -= imp;
+        this.db.run(
+          `INSERT INTO pagos (pedido_id, metodo_pago_id, metodo_nombre, metodo_tipo, importe, usuario_id, turno_id)
+           VALUES (?,?,?,?,?,?,?)`,
+          nid, pg.metodo_pago_id, pg.metodo_nombre, pg.metodo_tipo, imp, ctx.usuario.id, turno.id
+        );
+      });
+      this.cerrarPedido(nid, turno.id, 'R');
+      this.auditar(ctx, 'rectificar', 'pedido', id, { rectificativo: nid, motivo: datos.motivo });
+      return nid;
+    });
+    this.notificar(nuevoId);
+    const pedido = this.obtener(nuevoId);
+    return { pedido, texto_ticket: this.textoTicket(pedido) };
+  }
+}
+
+module.exports = { ServicioPedidos, tieneRol, exigirRol };

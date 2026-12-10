@@ -1,0 +1,268 @@
+// Esquema de la base de datos de Tikeo.
+//
+// Principios de diseño (pensando en los comanderos Android que vendrán después):
+//  - Un único proceso (el servidor del TPV) escribe en la base de datos. El TPV y los
+//    comanderos acceden SIEMPRE a través de la API REST, nunca al fichero directamente.
+//  - Importes en CÉNTIMOS (enteros) para evitar errores de redondeo. Precios con IVA incluido.
+//  - Las líneas de pedido guardan una copia (snapshot) del nombre, precio e IVA del producto:
+//    cambiar el catálogo no altera tickets ya emitidos.
+//  - Las tablas de catálogo llevan `actualizado_en` para que un comandero pueda descargar
+//    solo los cambios (GET /api/catalogo?desde=...).
+//  - `pedidos.version` se incrementa en cada cambio: permite detectar ediciones concurrentes.
+//  - Cada migración es incremental y se aplica una sola vez (tabla `migraciones`).
+
+const MIGRACIONES = [
+  {
+    version: 1,
+    nombre: 'esquema inicial',
+    sql: `
+      CREATE TABLE config (
+        clave TEXT PRIMARY KEY,
+        valor TEXT
+      );
+
+      CREATE TABLE usuarios (
+        id INTEGER PRIMARY KEY,
+        nombre TEXT NOT NULL,
+        pin_hash TEXT NOT NULL,
+        rol TEXT NOT NULL DEFAULT 'camarero' CHECK (rol IN ('admin','encargado','camarero')),
+        color TEXT DEFAULT '#4f7cff',
+        activo INTEGER NOT NULL DEFAULT 1,
+        creado_en TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      -- Terminales que acceden a la API: el propio TPV y los comanderos.
+      CREATE TABLE dispositivos (
+        id INTEGER PRIMARY KEY,
+        nombre TEXT NOT NULL,
+        tipo TEXT NOT NULL DEFAULT 'comandero' CHECK (tipo IN ('tpv','comandero','otro')),
+        ultimo_acceso TEXT,
+        ultima_ip TEXT,
+        activo INTEGER NOT NULL DEFAULT 1,
+        creado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      CREATE TABLE sesiones (
+        token TEXT PRIMARY KEY,
+        usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+        dispositivo_id INTEGER REFERENCES dispositivos(id) ON DELETE SET NULL,
+        creado_en TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        ultimo_uso TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      CREATE TABLE impuestos (
+        id INTEGER PRIMARY KEY,
+        nombre TEXT NOT NULL,
+        porcentaje REAL NOT NULL,
+        activo INTEGER NOT NULL DEFAULT 1,
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      CREATE TABLE impresoras (
+        id INTEGER PRIMARY KEY,
+        nombre TEXT NOT NULL,
+        tipo TEXT NOT NULL DEFAULT 'red' CHECK (tipo IN ('red','windows','ninguna')),
+        direccion TEXT,            -- 'red': IP:puerto (ESC/POS, normalmente 9100). 'windows': nombre de la impresora.
+        ancho_caracteres INTEGER NOT NULL DEFAULT 42,
+        es_tickets INTEGER NOT NULL DEFAULT 0, -- impresora de tickets de cliente
+        activa INTEGER NOT NULL DEFAULT 1,
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      CREATE TABLE familias (
+        id INTEGER PRIMARY KEY,
+        nombre TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '#4f7cff',
+        orden INTEGER NOT NULL DEFAULT 0,
+        impresora_id INTEGER REFERENCES impresoras(id) ON DELETE SET NULL, -- destino de comandas por defecto
+        activa INTEGER NOT NULL DEFAULT 1,
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      CREATE TABLE productos (
+        id INTEGER PRIMARY KEY,
+        familia_id INTEGER REFERENCES familias(id) ON DELETE SET NULL,
+        nombre TEXT NOT NULL,
+        nombre_corto TEXT,         -- texto del botón / comanda
+        precio INTEGER NOT NULL DEFAULT 0, -- céntimos, IVA incluido
+        impuesto_id INTEGER REFERENCES impuestos(id) ON DELETE SET NULL,
+        color TEXT,                -- si es NULL se usa el de la familia
+        codigo_barras TEXT,
+        impresora_id INTEGER REFERENCES impresoras(id) ON DELETE SET NULL, -- sobrescribe el de la familia
+        precio_libre INTEGER NOT NULL DEFAULT 0, -- pide el precio al venderlo
+        orden INTEGER NOT NULL DEFAULT 0,
+        activo INTEGER NOT NULL DEFAULT 1,
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+      CREATE INDEX idx_productos_familia ON productos(familia_id);
+      CREATE INDEX idx_productos_barras ON productos(codigo_barras);
+
+      -- Grupos de modificadores: "Punto de la carne", "Extras", "Sin..."
+      CREATE TABLE grupos_modificadores (
+        id INTEGER PRIMARY KEY,
+        nombre TEXT NOT NULL,
+        obligatorio INTEGER NOT NULL DEFAULT 0,
+        multiple INTEGER NOT NULL DEFAULT 1,  -- 0 = elegir una sola opción
+        orden INTEGER NOT NULL DEFAULT 0,
+        activo INTEGER NOT NULL DEFAULT 1,
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      CREATE TABLE modificadores (
+        id INTEGER PRIMARY KEY,
+        grupo_id INTEGER NOT NULL REFERENCES grupos_modificadores(id) ON DELETE CASCADE,
+        nombre TEXT NOT NULL,
+        precio INTEGER NOT NULL DEFAULT 0, -- suplemento en céntimos
+        orden INTEGER NOT NULL DEFAULT 0,
+        activo INTEGER NOT NULL DEFAULT 1,
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      CREATE TABLE producto_grupos_modificadores (
+        producto_id INTEGER NOT NULL REFERENCES productos(id) ON DELETE CASCADE,
+        grupo_id INTEGER NOT NULL REFERENCES grupos_modificadores(id) ON DELETE CASCADE,
+        PRIMARY KEY (producto_id, grupo_id)
+      );
+
+      CREATE TABLE zonas (
+        id INTEGER PRIMARY KEY,
+        nombre TEXT NOT NULL,
+        orden INTEGER NOT NULL DEFAULT 0,
+        activa INTEGER NOT NULL DEFAULT 1,
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      CREATE TABLE mesas (
+        id INTEGER PRIMARY KEY,
+        zona_id INTEGER NOT NULL REFERENCES zonas(id) ON DELETE CASCADE,
+        nombre TEXT NOT NULL,
+        capacidad INTEGER NOT NULL DEFAULT 4,
+        forma TEXT NOT NULL DEFAULT 'cuadrada' CHECK (forma IN ('cuadrada','redonda','rectangular')),
+        pos_x REAL NOT NULL DEFAULT 0,   -- posición en el plano, en % del ancho
+        pos_y REAL NOT NULL DEFAULT 0,   -- posición en el plano, en % del alto
+        ancho REAL NOT NULL DEFAULT 12,
+        alto REAL NOT NULL DEFAULT 16,
+        activa INTEGER NOT NULL DEFAULT 1,
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+      CREATE INDEX idx_mesas_zona ON mesas(zona_id);
+
+      CREATE TABLE metodos_pago (
+        id INTEGER PRIMARY KEY,
+        nombre TEXT NOT NULL,
+        tipo TEXT NOT NULL DEFAULT 'otro' CHECK (tipo IN ('efectivo','tarjeta','otro')),
+        abre_cajon INTEGER NOT NULL DEFAULT 0,
+        orden INTEGER NOT NULL DEFAULT 0,
+        activo INTEGER NOT NULL DEFAULT 1,
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      -- Turno de caja: desde la apertura (fondo inicial) hasta el cierre Z.
+      CREATE TABLE turnos (
+        id INTEGER PRIMARY KEY,
+        abierto_en TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        abierto_por INTEGER REFERENCES usuarios(id),
+        fondo_inicial INTEGER NOT NULL DEFAULT 0,
+        cerrado_en TEXT,
+        cerrado_por INTEGER REFERENCES usuarios(id),
+        efectivo_esperado INTEGER,
+        efectivo_contado INTEGER,
+        resumen_json TEXT          -- foto del informe Z en el momento del cierre
+      );
+
+      CREATE TABLE movimientos_caja (
+        id INTEGER PRIMARY KEY,
+        turno_id INTEGER NOT NULL REFERENCES turnos(id),
+        tipo TEXT NOT NULL CHECK (tipo IN ('entrada','salida')),
+        importe INTEGER NOT NULL,
+        motivo TEXT,
+        usuario_id INTEGER REFERENCES usuarios(id),
+        creado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      -- Pedido = cuenta abierta de una mesa (o venta directa si mesa_id es NULL).
+      -- Al cobrarse recibe número de ticket y pasa a 'cobrado'; desde ese momento es inmutable.
+      CREATE TABLE pedidos (
+        id INTEGER PRIMARY KEY,
+        mesa_id INTEGER REFERENCES mesas(id) ON DELETE SET NULL,
+        nombre TEXT,               -- alias para ventas sin mesa ("Barra", "Para llevar - Juan")
+        estado TEXT NOT NULL DEFAULT 'abierto' CHECK (estado IN ('abierto','cobrado','anulado')),
+        comensales INTEGER NOT NULL DEFAULT 0,
+        usuario_id INTEGER REFERENCES usuarios(id),
+        dispositivo_id INTEGER REFERENCES dispositivos(id),
+        turno_id INTEGER REFERENCES turnos(id),
+        descuento_pct REAL NOT NULL DEFAULT 0,
+        subtotal INTEGER NOT NULL DEFAULT 0,  -- suma de líneas
+        descuento INTEGER NOT NULL DEFAULT 0, -- importe descontado
+        total INTEGER NOT NULL DEFAULT 0,
+        serie TEXT,
+        numero INTEGER,            -- número de ticket (factura simplificada) asignado al cobrar
+        notas TEXT,
+        cuenta_impresa INTEGER NOT NULL DEFAULT 0,
+        version INTEGER NOT NULL DEFAULT 1,
+        abierto_en TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        cerrado_en TEXT,
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        anulado_motivo TEXT,
+        rectifica_pedido_id INTEGER REFERENCES pedidos(id)
+      );
+      CREATE INDEX idx_pedidos_estado ON pedidos(estado);
+      CREATE INDEX idx_pedidos_mesa ON pedidos(mesa_id, estado);
+      CREATE INDEX idx_pedidos_turno ON pedidos(turno_id);
+      CREATE UNIQUE INDEX idx_pedidos_numero ON pedidos(serie, numero) WHERE numero IS NOT NULL;
+      -- Una mesa solo puede tener una cuenta abierta (evita duplicados entre TPV y comanderos).
+      CREATE UNIQUE INDEX idx_pedido_abierto_mesa ON pedidos(mesa_id) WHERE estado = 'abierto' AND mesa_id IS NOT NULL;
+
+      CREATE TABLE lineas_pedido (
+        id INTEGER PRIMARY KEY,
+        pedido_id INTEGER NOT NULL REFERENCES pedidos(id) ON DELETE CASCADE,
+        producto_id INTEGER REFERENCES productos(id) ON DELETE SET NULL,
+        nombre TEXT NOT NULL,
+        cantidad REAL NOT NULL DEFAULT 1,
+        precio_unitario INTEGER NOT NULL,     -- céntimos, IVA incluido, con suplementos
+        impuesto_pct REAL NOT NULL DEFAULT 0,
+        modificadores_json TEXT,              -- [{id, nombre, precio}]
+        notas TEXT,
+        impresora_id INTEGER,
+        estado TEXT NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente','enviado','anulado')),
+        anulado_motivo TEXT,
+        usuario_id INTEGER REFERENCES usuarios(id),
+        dispositivo_id INTEGER REFERENCES dispositivos(id),
+        creado_en TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        enviado_en TEXT
+      );
+      CREATE INDEX idx_lineas_pedido ON lineas_pedido(pedido_id);
+
+      CREATE TABLE pagos (
+        id INTEGER PRIMARY KEY,
+        pedido_id INTEGER NOT NULL REFERENCES pedidos(id) ON DELETE CASCADE,
+        metodo_pago_id INTEGER REFERENCES metodos_pago(id),
+        metodo_nombre TEXT NOT NULL,
+        metodo_tipo TEXT NOT NULL,
+        importe INTEGER NOT NULL,             -- lo que se aplica al ticket
+        entregado INTEGER,                    -- efectivo entregado por el cliente
+        cambio INTEGER NOT NULL DEFAULT 0,
+        usuario_id INTEGER REFERENCES usuarios(id),
+        turno_id INTEGER REFERENCES turnos(id),
+        creado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+      CREATE INDEX idx_pagos_pedido ON pagos(pedido_id);
+      CREATE INDEX idx_pagos_turno ON pagos(turno_id);
+
+      -- Registro de acciones sensibles (anulaciones, descuentos, aperturas de cajón...)
+      CREATE TABLE auditoria (
+        id INTEGER PRIMARY KEY,
+        usuario_id INTEGER,
+        dispositivo_id INTEGER,
+        accion TEXT NOT NULL,
+        entidad TEXT,
+        entidad_id INTEGER,
+        detalle TEXT,
+        creado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+    `,
+  },
+];
+
+module.exports = { MIGRACIONES };

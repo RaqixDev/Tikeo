@@ -1,0 +1,76 @@
+const crypto = require('node:crypto');
+
+function hashPin(pin) {
+  const sal = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(pin), sal, 32).toString('hex');
+  return `${sal}:${hash}`;
+}
+
+function comprobarPin(pin, guardado) {
+  const [sal, hash] = String(guardado).split(':');
+  if (!sal || !hash) return false;
+  const calc = crypto.scryptSync(String(pin), sal, 32);
+  const esperado = Buffer.from(hash, 'hex');
+  return esperado.length === calc.length && crypto.timingSafeEqual(calc, esperado);
+}
+
+function nuevoToken() {
+  return crypto.randomBytes(24).toString('base64url');
+}
+
+class ErrorApi extends Error {
+  constructor(estado, mensaje, codigo) {
+    super(mensaje);
+    this.estado = estado;
+    this.codigo = codigo;
+  }
+}
+
+const err = {
+  peticion: (m) => new ErrorApi(400, m, 'peticion_invalida'),
+  noAutorizado: (m = 'Sesión no válida') => new ErrorApi(401, m, 'no_autorizado'),
+  prohibido: (m = 'No tienes permiso para esta acción') => new ErrorApi(403, m, 'prohibido'),
+  noEncontrado: (m = 'No encontrado') => new ErrorApi(404, m, 'no_encontrado'),
+  conflicto: (m) => new ErrorApi(409, m, 'conflicto'),
+};
+
+// Validación mínima de los campos de entrada
+function entero(v, nombre, { min = -Infinity, opcional = false } = {}) {
+  if (v === undefined || v === null || v === '') {
+    if (opcional) return null;
+    throw err.peticion(`Falta ${nombre}`);
+  }
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min) throw err.peticion(`${nombre} no es válido`);
+  return n;
+}
+
+function numero(v, nombre, { min = -Infinity, opcional = false } = {}) {
+  if (v === undefined || v === null || v === '') {
+    if (opcional) return null;
+    throw err.peticion(`Falta ${nombre}`);
+  }
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < min) throw err.peticion(`${nombre} no es válido`);
+  return n;
+}
+
+function texto(v, nombre, { opcional = false, max = 200 } = {}) {
+  if (v === undefined || v === null || String(v).trim() === '') {
+    if (opcional) return null;
+    throw err.peticion(`Falta ${nombre}`);
+  }
+  return String(v).trim().slice(0, max);
+}
+
+function bool(v) {
+  return v === true || v === 1 || v === '1' || v === 'true' ? 1 : 0;
+}
+
+const ahora = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+
+module.exports = { hashPin, comprobarPin, nuevoToken, ErrorApi, err, entero, numero, texto, bool, ahora };
