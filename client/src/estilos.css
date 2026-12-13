@@ -350,53 +350,90 @@ select.campo { appearance: auto; }
 .selector-tiempos-titulo { font-weight: 700; color: var(--suave); }
 
 /* ---------- Cocina (KDS) ---------- */
+/* Rediseño: cada tarjeta tiene su altura natural según sus líneas y es la
+   rejilla entera la que desplaza. Las líneas nunca colapsan: nada de
+   flex/min-height que permita a la rejilla repartir el alto fijo entre
+   filas aplastando los productos a una rendija. */
 .kds { overflow: hidden; }
-.kds .pagina-cab { justify-content: space-between; }
-.kds .pagina-cab h1 { margin-right: auto; }
+.kds .pagina-cab { justify-content: space-between; flex-wrap: wrap; }
+.kds .pagina-cab h1 { margin-right: 0; }
+.kds-contador {
+  margin-right: auto; background: rgba(245, 159, 0, .2); border: 1px solid var(--aviso);
+  color: #ffc078; border-radius: 20px; padding: 6px 14px; font-weight: 800; font-size: 16px;
+}
 .kds-vacio { flex: 1; font-size: 22px; font-weight: 600; gap: 10px; }
 .kds-vacio-icono { font-size: 54px; color: var(--ok); }
 .kds-rejilla {
-  flex: 1; min-height: 0; overflow: auto; display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
-  gap: 14px; align-content: start; padding-bottom: 6px;
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  /* Filas a la altura natural de su tarjeta más alta, sin repartir ni
+     encoger para caber en pantalla: lo que no cabe desplaza. */
+  grid-auto-rows: max-content; align-items: start; align-content: start;
+  gap: 12px; padding-bottom: 6px; padding-right: 4px;
+  touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+  scroll-behavior: smooth; scrollbar-width: auto;
 }
+.kds-rejilla::-webkit-scrollbar { width: 16px; }
+.kds-rejilla::-webkit-scrollbar-thumb { background: var(--suave); border-radius: 8px; border: 3px solid var(--fondo); }
+.kds-rejilla::-webkit-scrollbar-track { background: var(--panel-2); border-radius: 8px; }
 .kds-tarjeta {
-  background: var(--panel); border: 2px solid var(--borde); border-radius: 14px;
-  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--panel); border: 2px solid var(--borde); border-radius: 12px;
+  display: flex; flex-direction: column; overflow: hidden; height: auto;
+  scroll-margin-top: 4px; transition: box-shadow .25s, border-color .25s;
 }
+.kds-tarjeta.resaltada { border-color: var(--primario); box-shadow: 0 0 0 4px rgba(59, 130, 246, .55); }
+.kds-otros {
+  flex: none; text-align: left; width: 100%;
+  background: rgba(59, 130, 246, .22); border: none; border-bottom: 2px solid var(--primario);
+  color: #a5d8ff; font-size: 15px; font-weight: 800; line-height: 1.3;
+  padding: 8px 12px; min-height: 44px; touch-action: pan-y;
+}
+.kds-otros:active { background: rgba(59, 130, 246, .4); }
 .kds-tarjeta.aviso { border-color: var(--aviso); }
 .kds-tarjeta.tarde { border-color: var(--peligro); box-shadow: 0 0 0 2px rgba(229, 72, 77, .35); }
 .kds-tarjeta.anulada { border-color: var(--peligro); }
 .kds-tarjeta.estado-listo { border-color: var(--ok); }
 .kds-cab {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
-  padding: 12px 14px; background: var(--panel-2); border-bottom: 1px solid var(--borde);
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px; background: var(--panel-2); border-bottom: 1px solid var(--borde);
 }
-.kds-mesa { font-size: 24px; font-weight: 800; line-height: 1.1; }
-.kds-mesa small { display: block; font-size: 14px; font-weight: 600; color: var(--suave); margin-top: 4px; }
+.kds-mesa { font-size: 22px; font-weight: 800; line-height: 1.15; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kds-mesa small { font-size: 13px; font-weight: 600; color: var(--suave); margin-left: 8px; white-space: nowrap; }
 .kds-minutos {
-  font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap;
-  background: var(--panel-3); border-radius: 10px; padding: 6px 12px;
+  font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap;
+  background: var(--panel-3); border-radius: 10px; padding: 4px 10px;
 }
 .kds-tarjeta.aviso .kds-minutos { background: rgba(245, 159, 0, .25); color: #ffc078; }
 .kds-tarjeta.tarde .kds-minutos { background: rgba(229, 72, 77, .3); color: #ffa8a8; }
 .kds-anulacion {
-  background: rgba(229, 72, 77, .2); color: #ffa8a8; font-weight: 800;
-  padding: 10px 14px; font-size: 17px; text-transform: uppercase; letter-spacing: .03em;
+  flex: none; background: rgba(229, 72, 77, .2); color: #ffa8a8; font-weight: 800;
+  padding: 8px 12px; font-size: 16px; text-transform: uppercase; letter-spacing: .03em;
 }
-.kds-lineas { display: flex; flex-direction: column; }
+/* Lista a altura natural. Solo una tarjeta excepcionalmente larga
+   (clase .larga, más de 8 líneas) desplaza por dentro, mostrando
+   siempre varias líneas completas. */
+.kds-lineas { display: flex; flex-direction: column; flex: none; }
+.kds-tarjeta.larga .kds-lineas {
+  max-height: calc(8 * 52px); overflow-y: auto; overflow-x: hidden;
+  touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+  scrollbar-width: auto;
+}
+.kds-tarjeta.larga .kds-lineas::-webkit-scrollbar { width: 12px; }
+.kds-tarjeta.larga .kds-lineas::-webkit-scrollbar-thumb { background: var(--suave); border-radius: 6px; border: 2px solid var(--panel); }
+.kds-tarjeta.larga .kds-lineas::-webkit-scrollbar-track { background: var(--panel-2); }
 .kds-linea {
-  display: grid; grid-template-columns: 52px 1fr auto auto; gap: 10px; align-items: center;
-  padding: 14px; border-bottom: 1px solid var(--panel-2); cursor: pointer; min-height: 72px;
+  display: grid; grid-template-columns: 48px 1fr auto auto; gap: 8px; align-items: center;
+  padding: 6px 12px; border-bottom: 1px solid var(--panel-2); cursor: pointer; min-height: 52px;
+  flex: none; touch-action: pan-y;
 }
 .kds-linea:active { background: var(--panel-2); }
 .kds-linea.ocupada { opacity: .55; pointer-events: none; }
-.kds-cant { font-size: 26px; font-weight: 800; text-align: center; }
-.kds-nombre { font-size: 20px; font-weight: 650; line-height: 1.2; }
-.kds-nombre small { display: block; color: var(--suave); font-size: 15px; font-weight: 500; margin-top: 3px; }
+.kds-cant { font-size: 24px; font-weight: 800; text-align: center; }
+.kds-nombre { font-size: 19px; font-weight: 650; line-height: 1.2; }
+.kds-nombre small { display: block; color: var(--suave); font-size: 14px; font-weight: 500; margin-top: 2px; }
 .kds-nombre .kds-nota { color: #ffc078; font-weight: 700; }
 .kds-nombre .kds-motivo { color: #ffa8a8; font-weight: 700; }
-.kds-estado { font-size: 14px; font-weight: 800; text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
+.kds-estado { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
 .kds-linea.estado-pendiente .kds-estado { color: var(--aviso); }
 .kds-linea.estado-en_preparacion { background: rgba(59, 130, 246, .12); }
 .kds-linea.estado-en_preparacion .kds-estado { color: #74c0fc; }
@@ -413,11 +450,28 @@ select.campo { appearance: auto; }
 .kds-linea.estado-anulado .kds-estado { color: #ffa8a8; }
 .kds-retroceder {
   background: var(--panel-2); border: 1px solid var(--borde); border-radius: 8px;
-  width: 46px; height: 46px; font-size: 20px; color: var(--suave);
+  width: 40px; height: 40px; font-size: 18px; color: var(--suave);
 }
-.kds-pie { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px; margin-top: auto; }
+.kds-pie { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px; }
+.kds-pie .btn { min-height: 44px; padding: 8px 10px; font-size: 16px; }
 .kds-pie .btn:only-child { grid-column: 1 / -1; }
 .kds-btn-listo { background: rgba(34, 165, 90, .2); border-color: var(--ok); color: #8ce99a; font-weight: 700; }
+
+/* Densidad compacta automática con más de 4 tarjetas: algo menor,
+   pero siempre legible a distancia y sin colapsar nunca. */
+.kds-rejilla.compacta { grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; }
+.kds-rejilla.compacta .kds-cab { padding: 6px 10px; }
+.kds-rejilla.compacta .kds-mesa { font-size: 20px; }
+.kds-rejilla.compacta .kds-mesa small { font-size: 12px; }
+.kds-rejilla.compacta .kds-minutos { font-size: 16px; padding: 3px 8px; }
+.kds-rejilla.compacta .kds-otros { font-size: 14px; min-height: 40px; padding: 6px 10px; }
+.kds-rejilla.compacta .kds-linea { min-height: 46px; padding: 5px 10px; grid-template-columns: 42px 1fr auto auto; }
+.kds-rejilla.compacta .kds-cant { font-size: 22px; }
+.kds-rejilla.compacta .kds-nombre { font-size: 17px; }
+.kds-rejilla.compacta .kds-nombre small { font-size: 13px; }
+.kds-rejilla.compacta .kds-tarjeta.larga .kds-lineas { max-height: calc(8 * 46px); }
+.kds-rejilla.compacta .kds-pie { padding: 6px; }
+.kds-rejilla.compacta .kds-pie .btn { min-height: 42px; font-size: 15px; }
 
 /* ---------- Cola de impresión ---------- */
 .aviso-impresion {
