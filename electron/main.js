@@ -78,6 +78,8 @@ async function iniciar() {
       puerto: cfg.puerto,
       carpetaCliente: path.join(RAIZ, 'client', 'dist'),
       carpetaBackups: path.join(cfg.carpetaDatos, 'backups'),
+      carpetaDatos: cfg.carpetaDatos,
+      versionApp: app.getVersion(),
       imprimirWindows,
     });
   } catch (e) {

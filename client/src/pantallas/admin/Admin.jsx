@@ -6,6 +6,7 @@ import { useDatos, euros, esAdmin } from '../../util';
 import Mantenimiento, { Campo, colorPunto, si } from './Mantenimiento';
 import EditorSala from './EditorSala';
 import { PanelImpresion } from '../Impresion';
+import { PanelSistema, PanelCopias } from '../Sistema';
 
 const OPCIONES_TIEMPO = [
   { valor: 0, texto: 'Bebidas' },
@@ -29,7 +30,9 @@ export default function Admin() {
       ['impuestos', 'Impuestos', '%'],
       ['empresa', 'Empresa y ticket', '🏪'],
       ['terminales', 'Terminales y red', '📶'],
+      ['copias', 'Copias de seguridad', '💾'],
     ] : []),
+    ['sistema', 'Estado del sistema', '🩺'],
     ['impresion', 'Cola de impresión', '🖨'],
     ['registro', 'Registro de acciones', '📋'],
   ];
@@ -52,6 +55,8 @@ export default function Admin() {
         {sec === 'impuestos' && <Impuestos />}
         {sec === 'empresa' && <Empresa />}
         {sec === 'terminales' && <Terminales />}
+        {sec === 'copias' && <PanelCopias />}
+        {sec === 'sistema' && <PanelSistema />}
         {sec === 'impresion' && <PanelImpresion />}
         {sec === 'registro' && <Registro />}
       </div>
@@ -321,7 +326,7 @@ function Terminales() {
   const backup = async () => {
     try {
       const r = await post('/backup');
-      ui.aviso(`Copia guardada en ${r.fichero}`, 'ok', 8000);
+      ui.aviso(`Copia guardada: ${r.nombre}`, 'ok', 8000);
     } catch (e) { ui.error(e); }
   };
   return (
@@ -358,6 +363,7 @@ function Registro() {
     anular_linea: 'Anulación de producto', anular_pedido: 'Anulación de cuenta', descuento: 'Descuento', cambio_precio: 'Cambio de precio',
     cobro: 'Cobro', mover: 'Mover / juntar', rectificar: 'Devolución', abrir_cajon: 'Apertura de cajón', caja_entrada: 'Entrada de caja', caja_salida: 'Salida de caja',
     reimprimir_comanda: 'Reimpresión de comanda', impresion_reintentar: 'Reintento de impresión', impresion_cancelar: 'Cancelación de impresión',
+    backup: 'Copia de seguridad', restaurar_preparada: 'Restauración preparada', restaurar_cancelada: 'Restauración cancelada',
   };
   if (!filas) return <div className="cargando">Cargando…</div>;
   return (

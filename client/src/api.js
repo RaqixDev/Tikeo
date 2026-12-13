@@ -47,6 +47,26 @@ export const put = (ruta, cuerpo) => api('PUT', ruta, cuerpo);
 export const patch = (ruta, cuerpo) => api('PATCH', ruta, cuerpo);
 export const del = (ruta) => api('DELETE', ruta);
 
+// Descarga un fichero de la API (p. ej. el diagnóstico) con la sesión actual.
+export async function descargar(ruta, nombre) {
+  let r;
+  try {
+    r = await fetch(`/api${ruta}`, { headers: sesion ? { Authorization: `Bearer ${sesion.token}` } : {} });
+  } catch {
+    throw new ErrorApi(0, 'Sin conexión con el servidor', 'sin_conexion');
+  }
+  if (!r.ok) {
+    const datos = await r.json().catch(() => ({}));
+    throw new ErrorApi(r.status, datos.error || `Error ${r.status}`, datos.codigo);
+  }
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nombre;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export async function login(usuarioId, pin) {
   const disp = localStorage.getItem(CLAVE_DISP);
   const r = await post('/auth/login', {

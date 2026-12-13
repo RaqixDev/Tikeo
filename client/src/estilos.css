@@ -446,3 +446,14 @@ select.campo { appearance: auto; }
   font-size: 12px; padding: 10px; border-radius: 6px; white-space: pre; overflow: auto;
   max-width: 520px; max-height: 300px;
 }
+
+
+/* ---------- Estado del sistema y copias ---------- */
+.semaforos { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 12px 0; }
+.semaforo { display: flex; gap: 12px; align-items: flex-start; background: var(--panel-2); border: 1px solid var(--borde); border-radius: var(--radio); padding: 14px; }
+.semaforo-punto { width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0; margin-top: 3px; background: var(--suave); }
+.semaforo-ok .semaforo-punto { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.semaforo-aviso .semaforo-punto { background: var(--aviso); box-shadow: 0 0 8px var(--aviso); }
+.semaforo-ko .semaforo-punto { background: var(--peligro); box-shadow: 0 0 8px var(--peligro); }
+.aviso-restauracion { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; background: rgba(245, 159, 0, .14); border: 1px solid rgba(245, 159, 0, .55); border-radius: var(--radio); padding: 12px 14px; margin: 12px 0; }
+.logs-sistema { background: var(--fondo); border: 1px solid var(--borde); border-radius: 8px; padding: 12px; font-family: 'Consolas', 'Courier New', monospace; font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; margin: 0; user-select: text; }

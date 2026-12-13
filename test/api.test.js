@@ -788,3 +788,177 @@ test('migración v5 sobre una base v4', async () => {
     fs.rmSync(carpeta, { recursive: true, force: true });
   }
 });
+
+// ---------- Copias, restauración y estado del sistema (0.2) ----------
+
+async function servidorSistema(carpeta) {
+  const path = require('node:path');
+  const srv = await crearServidor({
+    ficheroDb: path.join(carpeta, 'tikeo.db'),
+    puerto: 0, host: '127.0.0.1', log: () => {},
+    carpetaDatos: carpeta,
+    carpetaBackups: path.join(carpeta, 'backups'),
+  });
+  const baseLocal = `http://127.0.0.1:${srv.puerto}/api`;
+  const llamar = async (metodo, ruta, cuerpo, token) => {
+    const r = await fetch(baseLocal + ruta, {
+      method: metodo,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+    });
+    return { estado: r.status, datos: await r.json() };
+  };
+  const entrar = async (pin) => (await llamar('POST', '/auth/login', { pin })).datos.token;
+  return { srv, llamar, admin: await entrar('1234'), encargado: await entrar('3333'), camarero: await entrar('1111') };
+}
+
+test('copias: listar con resumen, permisos y copia manual auditada', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'tikeo-copias-'));
+  const { srv, llamar, admin, encargado, camarero } = await servidorSistema(carpeta);
+  try {
+    assert.equal((await llamar('GET', '/backups', null, camarero)).estado, 403);
+    assert.equal((await llamar('GET', '/backups', null, encargado)).estado, 403);
+    assert.equal((await llamar('POST', '/backup', {}, camarero)).estado, 403);
+
+    const creada = await llamar('POST', '/backup', {}, admin);
+    assert.equal(creada.estado, 200);
+    assert.match(creada.datos.nombre, /^tikeo-.*\.db$/);
+    assert.equal(creada.datos.resumen.negocio, 'Mi Restaurante');
+    assert.equal(creada.datos.resumen.version_esquema, 5);
+    assert.ok(creada.datos.resumen.productos > 20);
+    assert.ok(creada.datos.resumen.mesas > 0);
+
+    // Un fichero corrupto en la carpeta se lista como no válido, sin romper.
+    fs.writeFileSync(path.join(carpeta, 'backups', 'rota.db'), 'esto no es sqlite');
+    const lista = (await llamar('GET', '/backups', null, admin)).datos;
+    const buena = lista.copias.find((c) => c.nombre === creada.datos.nombre);
+    assert.equal(buena.valida, true);
+    assert.ok(buena.tamano_bytes > 0);
+    assert.equal(buena.resumen.ultimo_ticket, null);
+    const rota = lista.copias.find((c) => c.nombre === 'rota.db');
+    assert.equal(rota.valida, false);
+    assert.ok(rota.error);
+    assert.equal(lista.restauracion_pendiente, null);
+
+    const acciones = srv.db.all("SELECT accion FROM auditoria WHERE accion = 'backup'").map((a) => a.accion);
+    assert.deepEqual(acciones, ['backup']);
+  } finally {
+    await srv.cerrar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  }
+});
+
+test('restauración: se prepara, se puede cancelar y se aplica al reiniciar', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'tikeo-restaurar-'));
+  let sesion = await servidorSistema(carpeta);
+  try {
+    const copia = (await sesion.llamar('POST', '/backup', {}, sesion.admin)).datos;
+
+    // Cambios posteriores a la copia: otro nombre y un producto nuevo.
+    await sesion.llamar('PUT', '/config', { negocio_nombre: 'Nombre cambiado' }, sesion.admin);
+    const cat = (await sesion.llamar('GET', '/catalogo', null, sesion.admin)).datos;
+    const nuevo = await sesion.llamar('POST', '/productos', {
+      nombre: 'Producto posterior a la copia', precio: 999,
+      familia_id: cat.familias[0].id, impuesto_id: cat.impuestos[0].id,
+    }, sesion.admin);
+    assert.equal(nuevo.estado, 201);
+
+    // Sin confirmar, con ruta y sin ser admin: rechazado.
+    assert.equal((await sesion.llamar('POST', '/backups/restaurar', { fichero: copia.nombre }, sesion.admin)).estado, 400);
+    assert.equal((await sesion.llamar('POST', '/backups/restaurar',
+      { fichero: '../tikeo.db', confirmar: true }, sesion.admin)).estado, 400);
+    assert.equal((await sesion.llamar('POST', '/backups/restaurar',
+      { fichero: 'backups/' + copia.nombre, confirmar: true }, sesion.admin)).estado, 400);
+    assert.equal((await sesion.llamar('POST', '/backups/restaurar',
+      { fichero: copia.nombre, confirmar: true }, sesion.camarero)).estado, 403);
+    assert.equal((await sesion.llamar('POST', '/backups/restaurar',
+      { fichero: 'no-existe.db', confirmar: true }, sesion.admin)).estado, 404);
+
+    // Preparar y cancelar: no debe pasar nada al reiniciar.
+    let r = await sesion.llamar('POST', '/backups/restaurar', { fichero: copia.nombre, confirmar: true }, sesion.admin);
+    assert.equal(r.estado, 200);
+    assert.equal(r.datos.requiere_reinicio, true);
+    assert.match(r.datos.copia_previa, /^tikeo-antes-de-restaurar-.*\.db$/);
+    assert.ok(fs.existsSync(path.join(carpeta, 'backups', r.datos.copia_previa)));
+    let lista = (await sesion.llamar('GET', '/backups', null, sesion.admin)).datos;
+    assert.equal(lista.restauracion_pendiente.fichero, copia.nombre);
+    assert.equal((await sesion.llamar('POST', '/backups/restaurar/cancelar', {}, sesion.admin)).estado, 200);
+    lista = (await sesion.llamar('GET', '/backups', null, sesion.admin)).datos;
+    assert.equal(lista.restauracion_pendiente, null);
+    // Sigue con los datos cambiados: preparar no restaura en caliente.
+    assert.equal((await sesion.llamar('GET', '/config', null, sesion.admin)).datos.negocio_nombre, 'Nombre cambiado');
+
+    // Preparar de nuevo y reiniciar: ahora sí se aplica.
+    r = await sesion.llamar('POST', '/backups/restaurar', { fichero: copia.nombre, confirmar: true }, sesion.admin);
+    assert.equal(r.estado, 200);
+    const acciones = sesion.srv.db.all(
+      "SELECT accion FROM auditoria WHERE accion LIKE 'restaurar%' ORDER BY id").map((a) => a.accion);
+    assert.deepEqual(acciones, ['restaurar_preparada', 'restaurar_cancelada', 'restaurar_preparada']);
+    await sesion.srv.cerrar();
+
+    sesion = await servidorSistema(carpeta);
+    assert.equal((await sesion.llamar('GET', '/config', null, sesion.admin)).datos.negocio_nombre, 'Mi Restaurante');
+    const cat2 = (await sesion.llamar('GET', '/catalogo', null, sesion.admin)).datos;
+    assert.equal(cat2.productos.some((p) => p.nombre === 'Producto posterior a la copia'), false);
+    // La copia previa de lo cambiado sigue disponible para deshacer.
+    const lista2 = (await sesion.llamar('GET', '/backups', null, sesion.admin)).datos;
+    assert.ok(lista2.copias.some((c) => c.previa_a_restaurar && c.valida));
+    assert.equal(lista2.restauracion_pendiente, null);
+  } finally {
+    await sesion.srv.cerrar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  }
+});
+
+test('estado del sistema, logs sin secretos y diagnóstico', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'tikeo-sistema-'));
+  const { srv, llamar, admin, encargado, camarero } = await servidorSistema(carpeta);
+  try {
+    await llamar('POST', '/backup', {}, admin);
+    // Un intento de login fallido queda en el log, pero sin el PIN.
+    await llamar('POST', '/auth/login', { pin: '9999', usuario_id: 1 });
+
+    assert.equal((await llamar('GET', '/sistema', null, camarero)).estado, 403);
+    const estado = await llamar('GET', '/sistema', null, encargado);
+    assert.equal(estado.estado, 200);
+    assert.equal(estado.datos.version_api, 1);
+    assert.ok(estado.datos.version_app);
+    assert.equal(estado.datos.version_esquema, 5);
+    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5]);
+    assert.ok(estado.datos.tamano_db_bytes > 0);
+    assert.ok(estado.datos.ultimo_backup.nombre.endsWith('.db'));
+    assert.ok(estado.datos.ultimo_backup.antiguedad_horas < 1);
+    assert.equal(estado.datos.caja.abierta, false);
+    assert.ok(Array.isArray(estado.datos.impresoras));
+    assert.ok(estado.datos.dispositivos_recientes.length >= 1);
+    assert.equal(estado.datos.impresion.errores, 0);
+
+    assert.equal((await llamar('GET', '/sistema/logs', null, encargado)).estado, 403);
+    const logs = (await llamar('GET', '/sistema/logs', null, admin)).datos.lineas.join('\n');
+    assert.match(logs, /Copia de seguridad creada/);
+    assert.match(logs, /Intento de acceso fallido/);
+    assert.doesNotMatch(logs, /9999|1234|pin_hash|Bearer/);
+    assert.ok(fs.existsSync(path.join(carpeta, 'logs', 'tikeo.log')));
+
+    assert.equal((await llamar('GET', '/sistema/diagnostico', null, encargado)).estado, 403);
+    const diag = (await llamar('GET', '/sistema/diagnostico', null, admin)).datos;
+    assert.equal(diag.configuracion.negocio_nombre, 'Mi Restaurante');
+    assert.equal('negocio_nif' in diag.configuracion, false);
+    assert.ok(diag.conteos.productos_activos > 20);
+    assert.ok(diag.copias.length >= 1);
+    const texto = JSON.stringify(diag);
+    assert.doesNotMatch(texto, /pin_hash|sesiones|Bearer/);
+  } finally {
+    await srv.cerrar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  }
+});

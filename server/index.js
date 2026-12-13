@@ -13,6 +13,7 @@ const { ServicioPedidos, exigirRol } = require('./services/pedidos');
 const { ServicioCaja } = require('./services/caja');
 const { ServicioCocina } = require('./services/cocina');
 const { ColaImpresion } = require('./services/colaImpresion');
+const { ServicioSistema, RegistroLogs, aplicarRestauracionPendiente } = require('./services/sistema');
 const { montarCrud } = require('./crud');
 const { comprobarPin, nuevoToken, err, ErrorApi, entero, texto } = require('./util');
 
@@ -31,12 +32,26 @@ async function crearServidor({
   host = '0.0.0.0',
   carpetaCliente = null,
   carpetaBackups = null,
+  carpetaDatos = null,
+  versionApp = null,
   imprimirWindows = null,
   datosDemo = true,
   limiteLogin = {},
   colaImpresion: opcionesCola = {},
   log = console.log,
 } = {}) {
+  // Logs en la carpeta de datos (o junto a la BD) y restauración pendiente
+  // ANTES de abrir la base de datos: nunca se sustituye con el servidor vivo.
+  const datos = carpetaDatos || (ficheroDb && ficheroDb !== ':memory:' ? path.dirname(ficheroDb) : null);
+  const registro = new RegistroLogs(datos ? path.join(datos, 'logs') : null);
+  const logOriginal = log;
+  log = (...args) => {
+    const mensaje = args.map((a) => (a instanceof Error ? a.stack || a.message : String(a))).join(' ');
+    registro.info(mensaje);
+    logOriginal(...args);
+  };
+  if (ficheroDb && ficheroDb !== ':memory:')
+    aplicarRestauracionPendiente(ficheroDb, carpetaBackups, registro);
   const db = abrirBaseDatos(ficheroDb, { datosDemo });
   const eventos = new Eventos();
   // Sin alAviso aquí: avisa la cola al primer fallo, para no duplicar toasts.
@@ -48,6 +63,16 @@ async function crearServidor({
   const pedidos = new ServicioPedidos(db, impresion, eventos, colaImpresion);
   const caja = new ServicioCaja(db, impresion, eventos, pedidos);
   const cocina = new ServicioCocina(db, eventos, pedidos);
+  const sistema = new ServicioSistema(db, {
+    ficheroDb, carpetaBackups, carpetaDatos: datos,
+    versionApp: versionApp || (() => { try { return require('../package.json').version; } catch { return null; } })(),
+    versionApi: VERSION_API,
+    puerto: () => servidor.puerto,
+    ips: ipsLocales,
+    colaImpresion,
+    registro,
+    auditar: (c, a, e, i, d) => pedidos.auditar(c, a, e, i, d),
+  });
 
   // Freno a intentos de login por PIN: en memoria, por IP + usuario
   // (o solo IP si no se indica usuario). Tras 5 fallos en 10 minutos se
@@ -137,6 +162,7 @@ async function crearServidor({
         r.fallos = [];
         comprobarBloqueoLogin(req, clave); // responde 429 ya en el intento que bloquea
       }
+      registro.aviso(`Intento de acceso fallido (usuario ${usuario_id ?? 'sin indicar'}, IP ${req.ip || 'desconocida'})`);
       throw err.noAutorizado('PIN incorrecto');
     }
 
@@ -320,13 +346,37 @@ async function crearServidor({
     res.json(db.getConfig());
   });
 
+  // ---------- Copias de seguridad y estado del sistema ----------
+  // Copias/restauración/logs/diagnóstico: solo administrador. El estado
+  // general lo puede ver también un encargado.
   api.post('/backup', (req, res) => {
     exigirRol(req.ctx, 'admin', 'hacer copias de seguridad');
-    if (!carpetaBackups) throw err.peticion('Copias de seguridad no configuradas');
-    const sello = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
-    const destino = path.join(carpetaBackups, `tikeo-${sello}.db`);
-    db.backup(destino);
-    res.json({ ok: true, fichero: destino });
+    res.json(sistema.crearCopia(req.ctx));
+  });
+  api.get('/backups', (req, res) => {
+    exigirRol(req.ctx, 'admin', 'ver las copias de seguridad');
+    res.json(sistema.listarCopias());
+  });
+  api.post('/backups/restaurar', (req, res) => {
+    exigirRol(req.ctx, 'admin', 'restaurar copias de seguridad');
+    res.json(sistema.prepararRestauracion(req.body || {}, req.ctx));
+  });
+  api.post('/backups/restaurar/cancelar', (req, res) => {
+    exigirRol(req.ctx, 'admin', 'cancelar la restauración');
+    res.json(sistema.cancelarRestauracion(req.ctx));
+  });
+  api.get('/sistema', (req, res) => {
+    exigirRol(req.ctx, 'encargado', 'ver el estado del sistema');
+    res.json(sistema.estado());
+  });
+  api.get('/sistema/logs', (req, res) => {
+    exigirRol(req.ctx, 'admin', 'ver los logs del sistema');
+    res.json({ lineas: registro.ultimas(req.query.limite) });
+  });
+  api.get('/sistema/diagnostico', (req, res) => {
+    exigirRol(req.ctx, 'admin', 'exportar el diagnóstico');
+    res.set('Content-Disposition', 'attachment; filename="tikeo-diagnostico.json"');
+    res.json(sistema.diagnostico());
   });
 
   api.get('/auditoria', (req, res) => {
@@ -370,7 +420,8 @@ async function crearServidor({
       return res.status(409).json({ error: 'La mesa ya tiene una cuenta abierta', codigo: 'conflicto' });
     if (String(e.message).includes('FOREIGN KEY constraint failed'))
       return res.status(400).json({ error: 'Referencia a un elemento que no existe', codigo: 'peticion_invalida' });
-    log('Error en', req.method, req.url, e);
+    registro.error(`Error en ${req.method} ${req.url}: ${e.stack || e.message}`);
+    logOriginal('Error en', req.method, req.url, e);
     res.status(500).json({ error: 'Error interno del servidor', codigo: 'error_interno' });
   });
 
@@ -378,7 +429,7 @@ async function crearServidor({
   eventos.conectar(httpServer, validarToken);
 
   const servidor = {
-    app, db, eventos, pedidos, caja, cocina, colaImpresion, puerto,
+    app, db, eventos, pedidos, caja, cocina, colaImpresion, sistema, registro, puerto,
     ips: ipsLocales,
     cerrar: () => new Promise((resolve) => {
       colaImpresion.cerrar();
@@ -395,7 +446,8 @@ async function crearServidor({
       resolve();
     });
   });
-  log(`Tikeo escuchando en http://localhost:${servidor.puerto}  (red local: ${ipsLocales().map((ip) => `http://${ip}:${servidor.puerto}`).join(', ') || '-'})`);
+  registro.info(`Tikeo escuchando en http://localhost:${servidor.puerto}  (red local: ${ipsLocales().map((ip) => `http://${ip}:${servidor.puerto}`).join(', ') || '-'})`);
+  logOriginal(`Tikeo escuchando en http://localhost:${servidor.puerto}`);
   return servidor;
 }
 
