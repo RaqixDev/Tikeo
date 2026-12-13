@@ -31,6 +31,7 @@ async function crearServidor({
   carpetaBackups = null,
   imprimirWindows = null,
   datosDemo = true,
+  limiteLogin = {},
   log = console.log,
 } = {}) {
   const db = abrirBaseDatos(ficheroDb, { datosDemo });
@@ -38,6 +39,38 @@ async function crearServidor({
   const impresion = new Impresion({ imprimirWindows, alAviso: (m) => { log(m); eventos.emitir('aviso', { mensaje: m }); } });
   const pedidos = new ServicioPedidos(db, impresion, eventos);
   const caja = new ServicioCaja(db, impresion, eventos, pedidos);
+
+  // Freno a intentos de login por PIN: en memoria, por IP + usuario
+  // (o solo IP si no se indica usuario). Tras 5 fallos en 10 minutos se
+  // bloquea 5 minutos. `limiteLogin` permite ajustar los tiempos en tests
+  // ({ maxIntentos, ventanaMs, bloqueoMs, ahora }) sin esperar de verdad.
+  const loginLimite = {
+    maxIntentos: limiteLogin.maxIntentos ?? 5,
+    ventanaMs: limiteLogin.ventanaMs ?? 10 * 60 * 1000,
+    bloqueoMs: limiteLogin.bloqueoMs ?? 5 * 60 * 1000,
+    ahora: limiteLogin.ahora || (() => Date.now()),
+  };
+  const intentosLogin = new Map(); // clave -> { fallos: [ms], bloqueadoHasta: ms }
+  const claveLogin = (req, usuarioId) => `${req.ip || ''}|${usuarioId ?? ''}`;
+  const registroLogin = (clave) => {
+    const t = loginLimite.ahora();
+    let r = intentosLogin.get(clave);
+    if (!r) { r = { fallos: [], bloqueadoHasta: 0 }; intentosLogin.set(clave, r); }
+    r.fallos = r.fallos.filter((f) => t - f < loginLimite.ventanaMs);
+    if (r.bloqueadoHasta <= t && !r.fallos.length) intentosLogin.delete(clave);
+    return r;
+  };
+  const comprobarBloqueoLogin = (req, clave) => {
+    const r = registroLogin(clave);
+    const restante = r.bloqueadoHasta - loginLimite.ahora();
+    if (restante <= 0) return;
+    const segundos = Math.ceil(restante / 1000);
+    const minutos = Math.ceil(segundos / 60);
+    req.res?.set('Retry-After', String(segundos));
+    throw err.demasiadosIntentos(
+      `Demasiados intentos de acceso. Espera ${minutos} ${minutos === 1 ? 'minuto' : 'minutos'} y vuelve a intentarlo`
+    );
+  };
 
   // ---------- Sesiones ----------
   const validarToken = (token) => {
@@ -80,11 +113,23 @@ async function crearServidor({
   api.post('/auth/login', (req, res) => {
     const { pin, usuario_id } = req.body || {};
     if (!pin) throw err.peticion('Introduce el PIN');
+    const clave = claveLogin(req, usuario_id);
+    comprobarBloqueoLogin(req, clave);
     const candidatos = usuario_id
       ? db.all('SELECT * FROM usuarios WHERE id = ? AND activo = 1', Number(usuario_id))
       : db.all('SELECT * FROM usuarios WHERE activo = 1');
     const u = candidatos.find((c) => comprobarPin(pin, c.pin_hash));
-    if (!u) throw err.noAutorizado('PIN incorrecto');
+    if (!u) {
+      const r = registroLogin(clave);
+      r.fallos.push(loginLimite.ahora());
+      intentosLogin.set(clave, r);
+      if (r.fallos.length >= loginLimite.maxIntentos) {
+        r.bloqueadoHasta = loginLimite.ahora() + loginLimite.bloqueoMs;
+        r.fallos = [];
+        comprobarBloqueoLogin(req, clave); // responde 429 ya en el intento que bloquea
+      }
+      throw err.noAutorizado('PIN incorrecto');
+    }
 
     let dispositivoId = entero(req.body.dispositivo_id, 'dispositivo_id', { opcional: true });
     if (dispositivoId) {
@@ -102,6 +147,7 @@ async function crearServidor({
     db.run('INSERT INTO sesiones (token, usuario_id, dispositivo_id) VALUES (?, ?, ?)', token, u.id, dispositivoId);
     // limpieza de sesiones antiguas
     db.run("DELETE FROM sesiones WHERE ultimo_uso < datetime('now','localtime','-30 days')");
+    intentosLogin.delete(clave); // un acceso correcto limpia el contador
     res.json({ token, dispositivo_id: dispositivoId, usuario: { id: u.id, nombre: u.nombre, rol: u.rol, color: u.color } });
   });
 

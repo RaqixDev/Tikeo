@@ -228,6 +228,12 @@ select.campo { appearance: auto; }
 .producto-nombre { font-weight: 600; font-size: 15px; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .producto-precio { font-size: 14px; color: #dfe3ea; font-weight: 500; }
 .producto-mods { position: absolute; top: 4px; right: 8px; color: var(--suave); font-weight: 700; }
+.producto:disabled { cursor: not-allowed; }
+.producto-agotado { opacity: .45; filter: grayscale(.8); }
+.producto-etiqueta-agotado { align-self: flex-start; background: var(--peligro, #e03131); color: #fff; border-radius: 6px; padding: 2px 8px; font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.btn-86 { min-width: 50px; padding: 8px; font-weight: 700; }
+.btn-86.activo { background: var(--peligro, #e03131); border-color: var(--peligro, #e03131); color: #fff; }
+.aviso-agotado { background: rgba(224, 49, 49, .15); border: 1px solid var(--peligro, #e03131); border-radius: 8px; padding: 8px 12px; font-weight: 600; }
 .grupo-mods { margin-bottom: 18px; }
 .mods { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .mod { background: var(--panel-2); border: 2px solid var(--borde); border-radius: 10px; min-height: 58px; padding: 8px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; }

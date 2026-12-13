@@ -263,6 +263,15 @@ const MIGRACIONES = [
       );
     `,
   },
+  {
+    version: 2,
+    nombre: 'producto agotado (86)',
+    // disponible = 0: el producto sigue en carta, pero no se puede pedir
+    // hasta que un encargado lo vuelva a marcar disponible.
+    sql: `
+      ALTER TABLE productos ADD COLUMN disponible INTEGER NOT NULL DEFAULT 1;
+    `,
+  },
 ];
 
 module.exports = { MIGRACIONES };

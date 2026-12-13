@@ -7,13 +7,13 @@ La primera versión es la aplicación para el TPV Windows. La base de datos y la
 ## Funciones
 
 - **Sala**: zonas (salón, terraza…) con un plano editable de mesas. Cada mesa muestra su estado: libre, ocupada, cuenta pedida o con productos sin enviar a cocina. También indica el importe, los comensales y el tiempo que lleva abierta.
-- **Comandas**: familias de colores, búsqueda por nombre o código de barras, multiplicador ×2…×5, modificadores (obligatorios u opcionales, con suplemento), notas para cocina, productos de precio libre y productos «varios».
+- **Comandas**: familias de colores, búsqueda por nombre o código de barras, multiplicador ×2…×5, modificadores (obligatorios u opcionales, con suplemento), notas para cocina, productos de precio libre y productos «varios». Un encargado puede marcar un producto **agotado (86)** con el botón 86 de la pantalla de pedido o en Gestión → Productos: sigue visible en carta, atenuado, pero ningún terminal puede pedirlo hasta reactivarlo.
 - **Cocina**: «Enviar» imprime una comanda en cada impresora (cocina, barra…) según la familia o el producto.
 - **Gestión de cuentas**: mover y juntar mesas, traspasar productos, dividir la cuenta por productos o a partes iguales, descuentos, anulaciones con motivo y proforma («cuenta»).
 - **Cobro**: efectivo con cálculo del cambio y botones de billetes, tarjeta, Bizum u otras formas de pago, pago mixto y pagos a cuenta.
 - **Tickets**: facturas simplificadas con numeración correlativa por serie y desglose de IVA. Historial por día, reimpresión y devoluciones mediante ticket rectificativo.
 - **Caja**: apertura con fondo, entradas y salidas de efectivo, informe X y cierre Z con arqueo. El informe desglosa las ventas por forma de pago, familia, IVA, camarero y producto.
-- **Usuarios** con PIN y tres roles (camarero, encargado, administrador), y un **registro de acciones** sensibles.
+- **Usuarios** con PIN y tres roles (camarero, encargado, administrador), y un **registro de acciones** sensibles. Tras 5 PIN incorrectos en 10 minutos, el acceso de ese usuario desde ese terminal queda bloqueado 5 minutos.
 - **Impresoras**: térmicas ESC/POS en red (IP:9100, con apertura de cajón) o cualquier impresora instalada en Windows.
 - **Copia de seguridad** automática diaria (se conservan las últimas 30) y manual.
 
@@ -46,7 +46,7 @@ npm install
 npm start          # compila la interfaz y abre la app de escritorio
 npm run dev        # desarrollo: Vite con recarga en caliente + Electron
 npm run server     # solo el servidor, sin ventana (http://localhost:3001)
-npm test           # tests de la API
+npm test           # tests de la API (también corren en GitHub Actions con Node 22 y 24)
 npm run dist       # genera el instalador de Windows en release/
 ```
 
