@@ -74,7 +74,7 @@ function Productos() {
           const fb = catalogo.familias.findIndex((f) => f.id === b.familia_id);
           return fa - fb || a.orden - b.orden || a.nombre.localeCompare(b.nombre);
         }}
-        nuevo={{ precio: 0, familia_id: familia || catalogo.familias[0]?.id, impuesto_id: catalogo.impuestos[0]?.id, orden: 0, activo: 1, precio_libre: 0, grupos_modificadores: [] }}
+        nuevo={{ precio: 0, familia_id: familia || catalogo.familias[0]?.id, impuesto_id: catalogo.impuestos[0]?.id, orden: 0, activo: 1, precio_libre: 0, disponible: 1, grupos_modificadores: [] }}
         columnas={[
           { titulo: '', valor: (p) => colorPunto(p.color || fam(p.familia_id)?.color) },
           { titulo: 'Nombre', valor: (p) => p.nombre },
@@ -82,6 +82,7 @@ function Productos() {
           { titulo: 'Precio', num: true, valor: (p) => (p.precio_libre ? 'Libre' : euros(p.precio)) },
           { titulo: 'IVA', valor: (p) => catalogo.impuestos.find((i) => i.id === p.impuesto_id)?.nombre || '—' },
           { titulo: 'Modif.', valor: (p) => p.grupos_modificadores.length || '' },
+          { titulo: 'Disponible', valor: (p) => (p.disponible ? 'Sí' : 'Agotado') },
           { titulo: 'Orden', num: true, valor: (p) => p.orden },
         ]}
         campos={[
@@ -90,6 +91,7 @@ function Productos() {
           { campo: 'familia_id', etiqueta: 'Familia', tipo: 'select', opciones: catalogo.familias.map((f) => ({ valor: f.id, texto: f.nombre })) },
           { campo: 'precio', etiqueta: 'Precio de venta (IVA incluido, €)', tipo: 'euros' },
           { campo: 'precio_libre', etiqueta: 'Pedir precio al vender', tipo: 'bool' },
+          { campo: 'disponible', etiqueta: 'Disponible para vender', tipo: 'bool', ayuda: 'Desmárcalo cuando se acabe (86): seguirá en carta, pero no se podrá pedir' },
           { campo: 'impuesto_id', etiqueta: 'Impuesto', tipo: 'select', opciones: catalogo.impuestos.map((i) => ({ valor: i.id, texto: i.nombre })) },
           { campo: 'grupos_modificadores', etiqueta: 'Modificadores', tipo: 'multi', opciones: catalogo.grupos_modificadores.map((g) => ({ valor: g.id, texto: g.nombre })) },
           { campo: 'impresora_id', etiqueta: 'Imprimir comanda en', tipo: 'select', opciones: impresoras, ayuda: 'Vacío = la de su familia' },
