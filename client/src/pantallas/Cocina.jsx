@@ -46,6 +46,9 @@ export default function Cocina() {
   const [estacionId, setEstacionId] = useState(() => localStorage.getItem(CLAVE_ESTACION) || '');
   const [sonido, setSonido] = useState(() => localStorage.getItem(CLAVE_SONIDO) === '1');
   const [ocupado, setOcupado] = useState(null);
+  const [resaltada, setResaltada] = useState(null);
+  const tarjetasRef = useRef(new Map());
+  const resaltadoRef = useRef(null);
   const sonidoRef = useRef(sonido);
   sonidoRef.current = sonido;
   const audioRef = useRef(null);
@@ -102,6 +105,17 @@ export default function Cocina() {
     actuar(`linea-${linea.id}`, () => post(`/cocina/lineas/${linea.id}/estado`, { estado_cocina: destino }));
   };
 
+  // Lleva la vista a otra tarjeta de la misma mesa y la resalta un momento,
+  // para que un 2º (la paella) no quede perdido bajo la tarjeta del 1º.
+  const irATarjeta = (id) => {
+    const el = tarjetasRef.current.get(id);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setResaltada(id);
+    clearTimeout(resaltadoRef.current);
+    resaltadoRef.current = setTimeout(() => setResaltada(null), 2000);
+  };
+
   const marcarTarjeta = (tarjeta, estado) =>
     actuar(`tarjeta-${tarjeta.id}`, () => post('/cocina/tarjeta/estado', {
       pedido_id: tarjeta.pedido_id,
@@ -117,6 +131,9 @@ export default function Cocina() {
     <div className="pagina kds">
       <div className="pagina-cab">
         <h1>🍳 Cocina</h1>
+        <span className="kds-contador">
+          {comandas.length} {comandas.length === 1 ? 'tarjeta' : 'tarjetas'} en cocina
+        </span>
         <div className="pestanas">
           <button className={`pestana ${!estacionId ? 'activa' : ''}`} onClick={() => elegirEstacion('')}>
             Todas
@@ -146,11 +163,17 @@ export default function Cocina() {
           {comandas.map((t) => {
             const activas = t.lineas.filter((l) => !l.anulada);
             const todoListo = activas.length > 0 && activas.every((l) => l.estado_cocina === 'listo' || l.estado_cocina === 'servido');
+            const otras = comandas.filter((o) => o.pedido_id === t.pedido_id && o.id !== t.id
+              && o.lineas.some((l) => !l.anulada));
             const claseAntiguedad = t.anulada ? 'anulada'
               : t.minutos >= UMBRAL_ROJO_MIN ? 'tarde'
               : t.minutos >= UMBRAL_AMBAR_MIN ? 'aviso' : '';
             return (
-              <article key={t.id} className={`kds-tarjeta ${claseAntiguedad} estado-${t.estado_cocina}`}>
+              <article
+                key={t.id}
+                ref={(el) => { if (el) tarjetasRef.current.set(t.id, el); else tarjetasRef.current.delete(t.id); }}
+                className={`kds-tarjeta ${claseAntiguedad} estado-${t.estado_cocina} ${resaltada === t.id ? 'resaltada' : ''}`}
+              >
                 <header className="kds-cab">
                   <div className="kds-mesa">
                     {t.mesa_nombre ? `Mesa ${t.mesa_nombre}` : t.nombre || 'Venta directa'}
@@ -166,6 +189,14 @@ export default function Cocina() {
                 </header>
 
                 {t.pedido_anulado && <div className="kds-anulacion">⚠ Cuenta anulada</div>}
+
+                {otras.map((o) => (
+                  <button key={o.id} className="kds-otros" onClick={() => irATarjeta(o.id)}>
+                    👉 También en cocina: {o.tiempo_etiqueta} ·{' '}
+                    {o.lineas.filter((l) => !l.anulada)
+                      .map((l) => `${cantidad(l.cantidad)}× ${l.nombre}`).join(', ')}
+                  </button>
+                ))}
 
                 <div className="kds-lineas">
                   {t.lineas.map((l) => (
