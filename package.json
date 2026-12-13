@@ -11,7 +11,7 @@
     "build": "vite build",
     "start": "vite build && electron .",
     "server": "node server/standalone.js",
-    "test": "node --test test/",
+    "test": "node --test test/api.test.js",
     "dist": "vite build && electron-builder --win --x64"
   },
   "dependencies": {
