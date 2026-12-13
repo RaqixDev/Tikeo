@@ -75,31 +75,31 @@ function sembrarDatosIniciales(db, { datosDemo = true } = {}) {
 
     // Carta
     const carta = [
-      ['Bebidas', '#1c7ed6', barra, 10, [], [
+      ['Bebidas', '#1c7ed6', barra, 10, 0, [], [
         ['Agua 50cl', 180], ['Coca-Cola', 250, [hielo]], ['Coca-Cola Zero', 250, [hielo]], ['Fanta Naranja', 250, [hielo]],
         ['Cerveza caña', 220], ['Cerveza tercio', 300], ['Tinto de verano', 300], ['Zumo natural', 350],
       ]],
-      ['Cafés', '#845ef7', barra, 10, [], [
+      ['Cafés', '#845ef7', barra, 10, 0, [], [
         ['Café solo', 140], ['Cortado', 150], ['Café con leche', 170], ['Capuchino', 220], ['Infusión', 160],
       ]],
-      ['Vinos', '#c2255c', barra, 10, [], [
+      ['Vinos', '#c2255c', barra, 10, 0, [], [
         ['Copa Rioja', 350], ['Copa Ribera', 380], ['Copa Albariño', 380], ['Botella Rioja', 1800],
       ]],
-      ['Entrantes', '#2f9e44', cocina, 10, [sin], [
+      ['Entrantes', '#2f9e44', cocina, 10, 1, [sin], [
         ['Patatas bravas', 650], ['Croquetas caseras', 850], ['Calamares', 1100], ['Ensalada mixta', 900],
         ['Pimientos de Padrón', 750], ['Jamón ibérico', 1800],
       ]],
-      ['Principales', '#e8590c', cocina, 10, [sin, extras], [
+      ['Principales', '#e8590c', cocina, 10, 2, [sin, extras], [
         ['Hamburguesa clásica', 1250], ['Entrecot', 2200, [punto]], ['Solomillo', 2450, [punto]],
         ['Lubina a la plancha', 1950], ['Paella (ración)', 1500], ['Pasta carbonara', 1150],
       ]],
-      ['Postres', '#f08c00', cocina, 10, [], [
+      ['Postres', '#f08c00', cocina, 10, 3, [], [
         ['Tarta de queso', 550], ['Flan casero', 450], ['Helado', 400], ['Coulant', 600],
       ]],
     ];
     const ivaPorPct = (pct) => db.get('SELECT id FROM impuestos WHERE porcentaje = ?', pct).id;
-    carta.forEach(([fam, color, imp, iva, gruposFam, prods], i) => {
-      const familiaId = db.run('INSERT INTO familias (nombre, color, orden, impresora_id) VALUES (?,?,?,?)', fam, color, i, imp).id;
+    carta.forEach(([fam, color, imp, iva, tiempoDefecto, gruposFam, prods], i) => {
+      const familiaId = db.run('INSERT INTO familias (nombre, color, orden, impresora_id, tiempo_defecto) VALUES (?,?,?,?,?)', fam, color, i, imp, tiempoDefecto).id;
       prods.forEach(([nombre, precio, gruposProd], j) => {
         const pid = db.run(
           'INSERT INTO productos (familia_id, nombre, precio, impuesto_id, orden) VALUES (?,?,?,?,?)',
