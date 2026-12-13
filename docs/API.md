@@ -27,6 +27,7 @@ La IP aparece en la pantalla de acceso del TPV y en **Gestión → Terminales y 
 | 404 | `no_encontrado` | |
 | 409 | `conflicto` | Estado incompatible (cuenta ya cerrada, modificada desde otro terminal…) |
 | 409 | `turno_cerrado` | Hay que abrir la caja antes de cobrar |
+| 429 | `demasiados_intentos` | Login bloqueado temporalmente por PIN incorrectos (ver `Retry-After`) |
 
 ## Autenticación
 
@@ -46,6 +47,9 @@ GET  /api/auth/yo
 En el resto de llamadas hay que enviar la cabecera `Authorization: Bearer <token>`.
 La sesión caduca tras 30 días sin uso.
 Si el administrador desactiva el terminal en **Terminales y red**, el login responde 403.
+Freno a intentos: tras 5 PIN incorrectos en 10 minutos para el mismo usuario desde la misma IP
+(o desde la misma IP si no se envía `usuario_id`), el login responde **429** `demasiados_intentos`
+durante 5 minutos, con cabecera `Retry-After` en segundos. Un acceso correcto limpia el contador.
 
 Roles: `camarero` < `encargado` < `admin`. Un camarero puede tomar pedidos, enviarlos a cocina y cobrar.
 Anular productos ya enviados, aplicar descuentos, cambiar precios, hacer devoluciones y cerrar la caja requieren un encargado.
@@ -64,7 +68,7 @@ Respuesta:
   "generado_en": "2026-12-10 19:00:00",
   "familias": [{ "id", "nombre", "color", "orden", "impresora_id", "activa" }],
   "productos": [{ "id", "familia_id", "nombre", "nombre_corto", "precio", "impuesto_id", "color",
-                  "codigo_barras", "precio_libre", "orden", "activo", "grupos_modificadores": [1, 3] }],
+                  "codigo_barras", "precio_libre", "disponible", "orden", "activo", "grupos_modificadores": [1, 3] }],
   "grupos_modificadores": [{ "id", "nombre", "obligatorio", "multiple", "orden", "activo" }],
   "modificadores": [{ "id", "grupo_id", "nombre", "precio", "orden", "activo" }],
   "impuestos": [...], "metodos_pago": [{ "id", "nombre", "tipo": "efectivo|tarjeta|otro" }]
@@ -75,6 +79,11 @@ Estrategia recomendada para el comandero:
 
 1. Descargar el catálogo completo al iniciar sesión y guardar `generado_en`.
 2. Al recibir el evento `catalogo` por WebSocket, pedir `?desde=<generado_en>` y fusionar los cambios.
+
+`disponible: 0` es un producto **agotado (86)**: sigue en el catálogo para poder pintarlo atenuado,
+pero no se puede pedir. Añadirlo a un pedido (o aumentar la cantidad de una línea suya) responde
+**409** `conflicto` con un mensaje tipo «Producto agotado: Lubina del día». Cambiar `disponible`
+es `PUT /api/productos/:id` con `{ "disponible": 0 }` y requiere rol encargado.
 
 ## Sala
 
