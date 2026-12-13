@@ -483,6 +483,33 @@ test('cocina KDS: tarjetas, filtro por estación, estados y servido', async () =
   await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test KDS' });
 });
 
+test('cocina KDS: entrantes de 1º y paella de 2º son dos tarjetas de la misma mesa', async () => {
+  const cat = (await api('GET', '/catalogo')).datos;
+  const prod = (nombre) => cat.productos.find((p) => p.nombre === nombre);
+  const mesa = (await api('GET', '/sala')).datos.zonas[0].mesas[6];
+  const p = (await api('POST', '/pedidos', { mesa_id: mesa.id, comensales: 4 }, tokenCamarero)).datos;
+  let r = await api('POST', `/pedidos/${p.id}/lineas`, {
+    lineas: [
+      { producto_id: prod('Patatas bravas').id, cantidad: 1 },
+      { producto_id: prod('Paella (ración)').id, cantidad: 4 },
+    ],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  r = await api('POST', `/pedidos/${p.id}/enviar`, {}, tokenCamarero);
+  assert.equal(r.datos.enviadas, 2);
+
+  const tarjetas = (await api('GET', '/cocina', null, tokenCamarero)).datos.comandas
+    .filter((t) => t.pedido_id === p.id);
+  assert.equal(tarjetas.length, 2);
+  const primero = tarjetas.find((t) => t.tiempo === 1);
+  const segundo = tarjetas.find((t) => t.tiempo === 2);
+  assert.ok(primero && segundo, 'deben existir tarjeta de 1º y tarjeta de 2º');
+  assert.deepEqual(primero.lineas.map((l) => l.nombre), ['Patatas bravas']);
+  assert.deepEqual(segundo.lineas.map((l) => [l.nombre, l.cantidad]), [['Paella (ración)', 4]]);
+
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test KDS paella' });
+});
+
 test('cocina KDS: línea anulada tras enviar aparece como aviso', async () => {
   const cat = (await api('GET', '/catalogo')).datos;
   const bravas = cat.productos.find((p) => p.nombre === 'Patatas bravas');
