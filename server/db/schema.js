@@ -299,6 +299,44 @@ const MIGRACIONES = [
       CREATE INDEX idx_lineas_cocina ON lineas_pedido(estado, estado_cocina, enviado_en);
     `,
   },
+  {
+    version: 5,
+    nombre: 'cola de impresión',
+    // Cada impresión es un trabajo persistente: si la impresora está sin
+    // papel, apagada o ha cambiado de IP, el trabajo queda en error y se
+    // reintenta solo, en vez de perderse la comanda o el ticket. Guarda una
+    // copia del destino para imprimir igual aunque cambie la configuración.
+    // Semántica «al menos una vez»: si imprimió pero falló la confirmación,
+    // un reintento puede duplicar el papel (se avisa en la interfaz).
+    sql: `
+      CREATE TABLE trabajos_impresion (
+        id INTEGER PRIMARY KEY,
+        impresora_id INTEGER REFERENCES impresoras(id) ON DELETE SET NULL,
+        impresora_nombre TEXT NOT NULL,
+        tipo_impresora TEXT NOT NULL CHECK (tipo_impresora IN ('red','windows','ninguna')),
+        direccion TEXT,
+        ancho_caracteres INTEGER NOT NULL DEFAULT 42,
+        tipo TEXT NOT NULL CHECK (tipo IN ('comanda','ticket','cuenta','informe','cajon','prueba')),
+        pedido_id INTEGER REFERENCES pedidos(id) ON DELETE SET NULL,
+        descripcion TEXT,
+        texto TEXT NOT NULL DEFAULT '',
+        opciones_json TEXT,
+        estado TEXT NOT NULL DEFAULT 'pendiente'
+          CHECK (estado IN ('pendiente','enviado','error','cancelado')),
+        intentos INTEGER NOT NULL DEFAULT 0,
+        ultimo_error TEXT,
+        usuario_id INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+        creado_en TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        proximo_intento_en TEXT,
+        ultimo_intento_en TEXT,
+        enviado_en TEXT,
+        cancelado_en TEXT
+      );
+      CREATE INDEX idx_trabajos_impresion_estado
+        ON trabajos_impresion(estado, proximo_intento_en, id);
+      CREATE INDEX idx_trabajos_impresion_pedido ON trabajos_impresion(pedido_id, id);
+    `,
+  },
 ];
 
 module.exports = { MIGRACIONES };
