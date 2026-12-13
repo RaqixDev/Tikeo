@@ -1,5 +1,5 @@
 import { useMemo, useState, useRef, useEffect } from 'react';
-import { get, post, patch, del } from '../api';
+import { get, post, put, patch, del } from '../api';
 import { useApp } from '../App';
 import { Modal, useUI } from '../componentes/ui';
 import { euros, cantidad, useDatos, duracion, aCentimos, esEncargado, useEvento } from '../util';
@@ -9,7 +9,7 @@ import { SelectorMesa } from './Sala';
 const NOTAS_RAPIDAS = ['Para compartir', 'Primero', 'Segundo', 'Sin sal', 'Poco hecho', 'Muy hecho', 'Alergia', 'Para llevar', 'Templado', 'Rápido'];
 
 export default function Pedido({ pedidoId }) {
-  const { catalogo, config, ir, usuario } = useApp();
+  const { catalogo, config, ir, usuario, recargarCatalogo } = useApp();
   const ui = useUI();
   const [pedido, recargar, errorCarga, setPedido] = useDatos(() => get(`/pedidos/${pedidoId}`), [pedidoId], []);
   const [familiaId, setFamiliaId] = useState(null);
@@ -17,6 +17,7 @@ export default function Pedido({ pedidoId }) {
   const [seleccion, setSeleccion] = useState(null); // id de línea
   const [modal, setModal] = useState(null);
   const [multiplicador, setMultiplicador] = useState(1);
+  const [modoAgotado, setModoAgotado] = useState(false); // modo 86: tocar un producto lo marca/desmarca agotado
   const ocupado = useRef(false);
   const listaRef = useRef();
 
@@ -82,6 +83,16 @@ export default function Pedido({ pedidoId }) {
   };
 
   const pulsarProducto = async (p) => {
+    if (modoAgotado) {
+      // Botón rápido 86 (solo encargado): alterna disponible sin salir del pedido.
+      const r = await ejecutar(() => put(`/productos/${p.id}`, { disponible: p.disponible ? 0 : 1 }));
+      if (r) {
+        ui.aviso(p.disponible ? `${p.nombre}: marcado agotado` : `${p.nombre}: disponible de nuevo`, 'ok');
+        recargarCatalogo?.().catch(() => {});
+      }
+      return;
+    }
+    if (!p.disponible) return ui.aviso(`Producto agotado: ${p.nombre}`, 'error');
     let precio;
     if (p.precio_libre) {
       const v = await ui.pedirNumero({ titulo: p.nombre, mensaje: 'Introduce el precio', decimales: true, sufijo: '€' });
@@ -284,6 +295,10 @@ export default function Pedido({ pedidoId }) {
             onChange={(e) => setBusqueda(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && productos.length === 1) { pulsarProducto(productos[0]); setBusqueda(''); } }} />
           {busqueda && <button className="btn" onClick={() => setBusqueda('')}>✕</button>}
+          {esEncargado(usuario) && (
+            <button className={`btn btn-86 ${modoAgotado ? 'activo' : ''}`} title="Marcar productos agotados (86)"
+              onClick={() => setModoAgotado(!modoAgotado)}>86{modoAgotado ? ' ✓' : ''}</button>
+          )}
           <div className="multiplicador">
             {[1, 2, 3, 4, 5].map((n) => (
               <button key={n} className={`btn btn-mult ${multiplicador === n ? 'activo' : ''}`} onClick={() => setMultiplicador(n)}>×{n}</button>
@@ -298,11 +313,16 @@ export default function Pedido({ pedidoId }) {
             </button>
           ))}
         </div>
+        {modoAgotado && <div className="aviso-agotado">Modo 86: toca un producto para marcarlo agotado o volver a ponerlo disponible. Pulsa 86 otra vez para salir.</div>}
         <div className="productos">
           {productos.map((p) => (
-            <button key={p.id} className="producto" style={{ '--color': p.color || colorFamilia(p.familia_id) }} onClick={() => pulsarProducto(p)}>
+            <button key={p.id} disabled={!p.disponible && !modoAgotado}
+              className={`producto ${p.disponible ? '' : 'producto-agotado'}`}
+              style={{ '--color': p.color || colorFamilia(p.familia_id) }} onClick={() => pulsarProducto(p)}>
               <span className="producto-nombre">{p.nombre_corto || p.nombre}</span>
-              <span className="producto-precio">{p.precio_libre ? 'Precio libre' : euros(p.precio)}</span>
+              {p.disponible
+                ? <span className="producto-precio">{p.precio_libre ? 'Precio libre' : euros(p.precio)}</span>
+                : <span className="producto-etiqueta-agotado">Agotado</span>}
               {p.grupos_modificadores?.length > 0 && <span className="producto-mods">⋯</span>}
             </button>
           ))}
