@@ -59,7 +59,7 @@ h3 { font-size: 14px; color: var(--suave); text-transform: uppercase; letter-spa
 .btn-icono { background: none; border: none; font-size: 20px; padding: 6px 10px; color: var(--suave); }
 
 /* ---------- Estructura ---------- */
-.app { display: grid; grid-template-rows: 60px 1fr; height: 100%; }
+.app { display: grid; grid-template-rows: 60px auto 1fr; height: 100%; }
 .barra { display: flex; align-items: center; gap: 16px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--borde); }
 .marca { font-weight: 800; font-size: 22px; letter-spacing: -.02em; color: var(--primario); display: flex; align-items: baseline; gap: 10px; min-width: 180px; }
 .marca span { font-size: 13px; font-weight: 500; color: var(--suave); letter-spacing: 0; }
@@ -418,3 +418,31 @@ select.campo { appearance: auto; }
 .kds-pie { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px; margin-top: auto; }
 .kds-pie .btn:only-child { grid-column: 1 / -1; }
 .kds-btn-listo { background: rgba(34, 165, 90, .2); border-color: var(--ok); color: #8ce99a; font-weight: 700; }
+
+/* ---------- Cola de impresión ---------- */
+.aviso-impresion {
+  display: flex; align-items: center; gap: 14px; padding: 8px 16px;
+  background: rgba(229, 72, 77, .2); border-bottom: 2px solid var(--peligro);
+  font-size: 15px;
+}
+.aviso-impresion span { flex: 1; }
+.pantalla-impresion { height: 100%; overflow: auto; padding: 18px; }
+.aviso-duplicado { max-width: 900px; line-height: 1.45; }
+.estado-impresion {
+  border-radius: 6px; padding: 3px 9px; font-size: 12px; font-weight: 800;
+  text-transform: uppercase; letter-spacing: .03em; white-space: nowrap;
+}
+.estado-pendiente { background: rgba(245, 159, 0, .22); color: #ffc078; }
+.estado-enviado { background: rgba(34, 165, 90, .2); color: #8ce99a; }
+.estado-error { background: rgba(229, 72, 77, .25); color: #ffa8a8; }
+.estado-cancelado { background: var(--panel-3); color: var(--suave); }
+.error-impresion { color: #ffa8a8; }
+.tabla-impresion td { vertical-align: top; }
+.acciones-impresion { white-space: nowrap; }
+.acciones-impresion .btn + .btn { margin-left: 6px; }
+.texto-trabajo summary { color: var(--suave); cursor: pointer; margin-top: 4px; }
+.texto-trabajo pre {
+  background: #fbfbf7; color: #111; font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 12px; padding: 10px; border-radius: 6px; white-space: pre; overflow: auto;
+  max-width: 520px; max-height: 300px;
+}
