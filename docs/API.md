@@ -66,7 +66,7 @@ Respuesta:
 ```json
 {
   "generado_en": "2026-12-10 19:00:00",
-  "familias": [{ "id", "nombre", "color", "orden", "impresora_id", "activa" }],
+  "familias": [{ "id", "nombre", "color", "orden", "impresora_id", "tiempo_defecto", "activa" }],
   "productos": [{ "id", "familia_id", "nombre", "nombre_corto", "precio", "impuesto_id", "color",
                   "codigo_barras", "precio_libre", "disponible", "orden", "activo", "grupos_modificadores": [1, 3] }],
   "grupos_modificadores": [{ "id", "nombre", "obligatorio", "multiple", "orden", "activo" }],
@@ -105,11 +105,14 @@ Una mesa solo puede tener **una** cuenta abierta. Si se intenta abrir otra, se d
 POST  /api/pedidos                { mesa_id, comensales }   o   { nombre: "Para llevar" }  (venta sin mesa)
 GET   /api/pedidos/:id            → pedido completo (ver abajo)
 PATCH /api/pedidos/:id            { comensales?, nombre?, notas?, descuento_pct?, version? }
-POST  /api/pedidos/:id/lineas     { lineas: [{ producto_id, cantidad, modificadores: [ids], notas, precio? }] }
-                                   (precio solo en productos de precio libre; línea libre: { nombre, precio, impuesto_pct })
-PATCH /api/pedidos/:id/lineas/:l  { cantidad?, notas?, precio? }   (solo líneas pendientes)
+POST  /api/pedidos/:id/lineas     { lineas: [{ producto_id, cantidad, modificadores: [ids], notas, precio?, tiempo? }] }
+                                   (precio solo en productos de precio libre; línea libre: { nombre, precio, impuesto_pct, tiempo? })
+PATCH /api/pedidos/:id/lineas/:l  { cantidad?, notas?, precio?, tiempo? }   (solo líneas pendientes)
 DELETE /api/pedidos/:id/lineas/:l?motivo=...   pendiente → se borra; enviada → se anula (encargado)
 POST  /api/pedidos/:id/enviar     marca lo pendiente como enviado e imprime las comandas
+                                   { tiempos: [0, 1] } envía solo esos tiempos; { tiempo: 2 } solo ese
+POST  /api/pedidos/:id/marchar    { tiempo: 2 }  marcha ese tiempo: envía solo sus líneas pendientes
+                                   e imprime su comanda; si no hay nada, { marchadas: 0, mensaje } sin imprimir
 POST  /api/pedidos/:id/mover      { mesa_id }            mueve, o junta si la mesa destino está ocupada
                                   { mesa_id, lineas: [ids] }  traspasa solo esas líneas
 POST  /api/pedidos/:id/cuenta     marca "cuenta pedida" e imprime la proforma
@@ -126,7 +129,8 @@ El pedido completo:
   "version": 7, "usuario_nombre": "Laura", "abierto_en": "...", "serie": null, "numero": null,
   "lineas": [{ "id", "producto_id", "nombre", "cantidad", "precio_unitario", "impuesto_pct",
                "modificadores": [{ "id", "nombre", "precio" }], "notas",
-               "estado": "pendiente|enviado|anulado", "usuario_nombre", "creado_en", "enviado_en" }],
+               "tiempo": 0, "estado": "pendiente|enviado|anulado", "usuario_nombre",
+               "creado_en", "enviado_en", "marchado_en" }],
   "pagos": [{ "metodo_nombre", "metodo_tipo", "importe", "entregado", "cambio" }] }
 ```
 
@@ -137,6 +141,23 @@ El pedido completo:
 Cada cambio incrementa `version`. Las operaciones delicadas (`PATCH /pedidos/:id`, `cobrar`) aceptan `version`:
 si no coincide con la actual, devuelven 409 y el terminal debe recargar el pedido.
 Añadir líneas no necesita `version`: es seguro aunque dos terminales añadan a la vez.
+
+### Tiempos y marchas
+
+Cada línea lleva un `tiempo`: **0** bebidas/barra inmediata, **1** primero, **2** segundo, **3** postre.
+Al añadirla sin `tiempo`, hereda el `tiempo_defecto` de la familia del producto (1 si no tiene familia);
+con `tiempo` explícito manda ese valor. Otro valor responde **400**. La línea guarda su tiempo como
+copia: cambiar la familia después no altera líneas ya creadas, y una línea pendiente se puede mover
+de tiempo con `PATCH .../lineas/:l { tiempo }`; una ya enviada, no (**409**).
+
+Flujo típico: se pide todo al principio, se hace `POST /enviar { "tiempos": [0, 1] }` para bebidas y
+primeros, y cuando la mesa está lista `POST /marchar { "tiempo": 2 }` y luego `{ "tiempo": 3 }`.
+Marchar/enviar marca `enviado_en` y `marchado_en` solo en las líneas de esos tiempos e imprime una
+comanda por impresora agrupada por tiempo, con el tiempo en grande (`*** MARCHA 2º ***` al marchar).
+Sin parámetros, `/enviar` sigue enviando todo lo pendiente, como antes. La respuesta trae
+`{ enviadas, comandas, tiempos, pedido }` (`marchar` añade `tiempo` y `marchadas`); si no hay nada
+pendiente de ese tiempo, `enviadas`/`marchadas` es 0, `comandas` va vacío y `mensaje` lo explica.
+El evento WebSocket `comanda` incluye `tiempos` y `marcha`.
 
 ### Cobro
 
@@ -181,7 +202,7 @@ Cada mensaje tiene la forma `{ "tipo": "...", "datos": {...}, "ts": 176538960000
 | `pedido` | `{ id, mesa_id, estado, version }` | Si tienes ese pedido abierto y la `version` es distinta, recargarlo. Si `estado` no es `abierto`, cerrarlo |
 | `catalogo` | `{ tabla, id }` | Sincronizar el catálogo |
 | `caja` | `{ turno_id }` | Recargar el estado de la caja |
-| `comanda` | `{ pedido_id, mesa_id }` | Se ha enviado una comanda a cocina |
+| `comanda` | `{ pedido_id, mesa_id, tiempos, marcha }` | Se ha enviado/marchado una comanda a cocina |
 | `config`, `usuarios` | | Recargar si hace falta |
 | `aviso` | `{ mensaje }` | Mostrarlo (p. ej. una impresora no responde) |
 
