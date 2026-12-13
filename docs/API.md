@@ -232,6 +232,48 @@ ticket, informe, cajón y prueba llevan los mismos campos `impreso`, `error`, `t
 `impresion` con `{ accion, trabajo }` (`encolado|enviado|error|reintentar|cancelado`); al
 primer fallo se emite además un `aviso`.
 
+### Copias de seguridad, restauración y sistema
+
+Copias, restauración, logs y diagnóstico requieren **admin**; el estado
+general, **encargado** o admin.
+
+```http
+POST /api/backup                            (admin) → { ok, nombre, fichero, fecha, tamano_bytes, resumen }
+GET  /api/backups                           (admin) → { copias, restauracion_pendiente }
+POST /api/backups/restaurar                 (admin) { fichero, confirmar: true }
+POST /api/backups/restaurar/cancelar        (admin) → cancela la restauración pendiente
+GET  /api/sistema                           (encargado) → estado del sistema
+GET  /api/sistema/logs?limite=100           (admin) → { lineas }
+GET  /api/sistema/diagnostico               (admin) → JSON descargable sin PIN, hash ni tokens
+```
+
+Cada copia se lista con `nombre, fecha, antiguedad_horas, tamano_bytes,
+automatica, previa_a_restaurar, valida, error, resumen`. El `resumen` se lee
+abriendo la copia en solo lectura, sin tocar la base de datos viva:
+`negocio, version_esquema, migraciones, productos, mesas, usuarios,
+ultimo_ticket, ultimo_cierre_z`. Una copia que no sea SQLite de Tikeo, esté
+corrupta, tenga un esquema más nuevo que esta versión o no tenga ningún
+administrador activo se marca `valida: false` y no se puede restaurar.
+
+**Restaurar no es en caliente.** `POST /api/backups/restaurar` exige
+`confirmar: true` y solo acepta nombres de fichero `.db` de la carpeta de
+copias (nada de rutas). Valida la copia, guarda automáticamente una copia de
+los datos actuales (`tikeo-antes-de-restaurar-…`) y deja la restauración
+preparada: responde `requiere_reinicio: true` y se aplica al siguiente
+arranque, antes de abrir la base de datos, copiando a un temporal y
+renombrando sobre ella. Hasta reiniciar se sigue trabajando con los datos
+actuales y se puede cancelar con `/backups/restaurar/cancelar`. Si al
+arrancar la copia ya no valida, se descarta y se sigue con los datos actuales.
+
+`GET /api/sistema` devuelve versión de app/API/esquema y migraciones, hora y
+arranque del servidor, IP y puerto para comanderos, tamaño de la base de
+datos, último backup y su antigüedad, restauración pendiente, resumen de la
+cola de impresión, impresoras, dispositivos recientes y si la caja está
+abierta. Los logs son un fichero rotativo en la carpeta de datos
+(`logs/tikeo.log`, con `tikeo.log.1` al rotar) y nunca registran PIN, tokens
+ni contraseñas. Copia manual, restauración preparada y cancelación quedan en
+auditoría.
+
 ### Cobro
 
 ```http
