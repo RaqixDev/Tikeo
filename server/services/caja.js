@@ -50,7 +50,11 @@ class ServicioCaja {
     );
     const textoInforme = this.textoInforme(this.db.get('SELECT * FROM turnos WHERE id = ?', t.id), informe, 'Z');
     let impresion = null;
-    if (datos.imprimir) impresion = await this.impresion.imprimir(this.pedidos.impresoraTickets(), textoInforme);
+    if (datos.imprimir)
+      impresion = await this.pedidos.imprimirEnCola({
+        impresora: this.pedidos.impresoraTickets(), texto: textoInforme, tipo: 'informe', ctx,
+        descripcion: `Informe Z · turno ${t.id}`,
+      });
     this.eventos.emitir('caja', { turno_id: null });
     return { turno_id: t.id, informe, texto: textoInforme, impresion };
   }

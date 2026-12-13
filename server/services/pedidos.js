@@ -8,10 +8,28 @@ function exigirRol(ctx, rol, accion) {
 }
 
 class ServicioPedidos {
-  constructor(db, impresion, eventos) {
+  constructor(db, impresion, eventos, colaImpresion = null) {
     this.db = db;
     this.impresion = impresion;
     this.eventos = eventos;
+    this.colaImpresion = colaImpresion;
+  }
+
+  // Toda impresión pasa por la cola persistente: se hace el primer intento
+  // y, si la impresora no responde, el trabajo queda en error reintentándose
+  // solo en vez de perderse. Sin cola (tests antiguos) se imprime directo.
+  async imprimirEnCola({ impresora, texto, tipo, pedido_id = null, descripcion = null, ctx = null, opciones = {} }) {
+    if (this.colaImpresion)
+      return this.colaImpresion.encolarEIntentar({
+        impresora, texto, tipo, pedido_id, descripcion,
+        usuario_id: ctx?.usuario?.id ?? null, opciones,
+      });
+    return this.impresion.imprimir(impresora, texto, opciones);
+  }
+
+  descripcionPedido(pedido, que) {
+    const donde = pedido.mesa_nombre ? `Mesa ${pedido.mesa_nombre}` : pedido.nombre || 'Venta directa';
+    return `${donde} · ${que}`;
   }
 
   // ---------- Lectura ----------
@@ -363,8 +381,13 @@ class ServicioPedidos {
     const comandas = [];
     for (const g of grupos.filter((x) => x.impresora)) {
       const txt = textoComanda(pedido, g.lineas, g.impresora, g.impresora.ancho_caracteres, { marcha });
-      const res = await this.impresion.imprimir(g.impresora, txt);
-      comandas.push({ impresora: g.impresora.nombre, texto: txt, ...res });
+      const tiemposGrupo = [...new Set(g.lineas.map((l) => l.tiempo ?? 1))].sort((a, b) => a - b);
+      const res = await this.imprimirEnCola({
+        impresora: g.impresora, texto: txt, tipo: 'comanda', pedido_id: id, ctx,
+        descripcion: this.descripcionPedido(pedido,
+          `${marcha ? 'marcha' : 'comanda'} ${tiemposGrupo.map((t) => NOMBRES_TIEMPO[t].toLowerCase()).join(' y ')}`),
+      });
+      comandas.push({ impresora: g.impresora.nombre, impresora_id: g.impresora.id, texto: txt, ...res });
     }
     this.notificar(id);
     this.eventos.emitir('comanda', { pedido_id: id, mesa_id: pedido.mesa_id, tiempos: tiemposEnviados, marcha });
@@ -377,6 +400,46 @@ class ServicioPedidos {
     const tiempo = validarTiempo(datos?.tiempo);
     const r = await this.enviarCocina(id, ctx, { tiempo, marcha: true });
     return { ...r, tiempo, marchadas: r.enviadas };
+  }
+
+  // Reimprime la comanda de lo ya enviado a cocina, agrupada por estación y
+  // tiempo igual que al enviar. Crea trabajos nuevos en la cola (no resucita
+  // los antiguos) y el papel lo dice: *** REIMPRESIÓN ***, para que cocina
+  // no lo prepare dos veces sin darse cuenta. Con { tiempo } solo ese tiempo.
+  async reimprimirComanda(id, datos, ctx) {
+    const pedido = this.obtener(id);
+    const tiempo = datos?.tiempo !== undefined ? validarTiempo(datos.tiempo) : null;
+    const enviadas = pedido.lineas.filter(
+      (l) => l.estado === 'enviado' && l.impresora_id && (tiempo === null || (l.tiempo ?? 1) === tiempo)
+    );
+    if (!enviadas.length)
+      return {
+        reimpresas: 0, comandas: [], pedido,
+        mensaje: tiempo === null
+          ? 'Todavía no se ha enviado nada a cocina en esta cuenta'
+          : `No hay nada enviado a cocina en ${NOMBRES_TIEMPO[tiempo].toLowerCase()}`,
+      };
+    const porImpresora = new Map();
+    for (const l of enviadas) {
+      if (!porImpresora.has(l.impresora_id)) porImpresora.set(l.impresora_id, []);
+      porImpresora.get(l.impresora_id).push(l);
+    }
+    const comandas = [];
+    for (const [impId, lineas] of porImpresora) {
+      const impresora = this.db.get('SELECT * FROM impresoras WHERE id = ?', impId);
+      if (!impresora) continue;
+      const ancho = impresora.ancho_caracteres;
+      const cabecera = '*** REIMPRESIÓN ***';
+      const txt = `${' '.repeat(Math.max(0, Math.floor((ancho - cabecera.length) / 2)))}${cabecera}\n` +
+        textoComanda(pedido, lineas, impresora, ancho, { marcha: tiempo !== null && tiempo >= 2 });
+      const res = await this.imprimirEnCola({
+        impresora, texto: txt, tipo: 'comanda', pedido_id: id, ctx,
+        descripcion: this.descripcionPedido(pedido, 'reimpresión de comanda'),
+      });
+      comandas.push({ impresora: impresora.nombre, impresora_id: impresora.id, texto: txt, ...res });
+    }
+    this.auditar(ctx, 'reimprimir_comanda', 'pedido', id, { lineas: enviadas.length, tiempo });
+    return { reimpresas: enviadas.length, comandas, pedido: this.obtener(id) };
   }
 
   // Mueve la cuenta a otra mesa. Si la mesa destino tiene cuenta, se juntan.
@@ -425,7 +488,10 @@ class ServicioPedidos {
     this.db.run("UPDATE pedidos SET cuenta_impresa = 1, version = version + 1 WHERE id = ? AND estado = 'abierto'", id);
     const pedido = this.obtener(id);
     const texto = this.textoTicket(pedido, { proforma: pedido.estado === 'abierto' });
-    const res = await this.impresion.imprimir(this.impresoraTickets(), texto);
+    const res = await this.imprimirEnCola({
+      impresora: this.impresoraTickets(), texto, tipo: 'cuenta', pedido_id: id, ctx,
+      descripcion: this.descripcionPedido(pedido, 'cuenta'),
+    });
     this.notificar(id);
     return { texto, ...res, pedido };
   }
@@ -494,17 +560,27 @@ class ServicioPedidos {
     const texto = resultado.cerrado ? this.textoTicket(pedido) : null;
     const imprimir = datos.imprimir ?? cfg.imprimir_ticket_al_cobrar === '1';
     const imp = this.impresoraTickets();
-    if (resultado.cerrado && imprimir) impresion = await this.impresion.imprimir(imp, texto, { abrirCajon: resultado.abrirCajon });
-    else if (resultado.abrirCajon) await this.abrirCajon();
+    if (resultado.cerrado && imprimir)
+      impresion = await this.imprimirEnCola({
+        impresora: imp, texto, tipo: 'ticket', pedido_id: resultado.objetivoId, ctx,
+        descripcion: this.descripcionPedido(pedido, `ticket ${pedido.serie}-${pedido.numero}`),
+        opciones: { abrirCajon: resultado.abrirCajon },
+      });
+    else if (resultado.abrirCajon) impresion = await this.abrirCajon(ctx);
     this.notificar(id, resultado.objetivoId);
     return { pedido, cerrado: resultado.cerrado, texto_ticket: texto, impresion, pedido_original_id: id };
   }
 
-  async abrirCajon() {
+  async abrirCajon(ctx = null) {
     const imp = this.impresoraTickets();
-    if (imp && imp.tipo === 'red') return this.impresion.imprimir(imp, '', { cortar: false, abrirCajon: true });
-    if (imp && imp.tipo === 'windows') return this.impresion.imprimir(imp, '', { abrirCajon: true, soloCajon: true });
-    return { impreso: false };
+    if (!imp || (imp.tipo !== 'red' && imp.tipo !== 'windows')) return { impreso: false, sin_impresora: true };
+    return this.imprimirEnCola({
+      impresora: imp, texto: '', tipo: 'cajon', ctx,
+      descripcion: 'Apertura de cajón',
+      opciones: imp.tipo === 'red'
+        ? { cortar: false, abrirCajon: true }
+        : { abrirCajon: true, soloCajon: true },
+    });
   }
 
   separarLineas(original, lineas, ctx) {
