@@ -1,5 +1,5 @@
 // Notificaciones en tiempo real por WebSocket (/ws?token=...).
-// Mensajes: { tipo: 'pedido'|'sala'|'catalogo'|'caja'|'comanda'|'config'|'usuarios'|'aviso', datos, ts }
+// Mensajes: { tipo: 'pedido'|'sala'|'catalogo'|'caja'|'comanda'|'cocina'|'config'|'usuarios'|'aviso', datos, ts }
 // Los clientes (TPV y comanderos) reaccionan recargando lo que tengan en pantalla.
 const { WebSocketServer } = require('ws');
 

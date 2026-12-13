@@ -9,6 +9,7 @@ La primera versión es la aplicación para el TPV Windows. La base de datos y la
 - **Sala**: zonas (salón, terraza…) con un plano editable de mesas. Cada mesa muestra su estado: libre, ocupada, cuenta pedida o con productos sin enviar a cocina. También indica el importe, los comensales y el tiempo que lleva abierta.
 - **Comandas**: familias de colores, búsqueda por nombre o código de barras, multiplicador ×2…×5, modificadores (obligatorios u opcionales, con suplemento), notas para cocina, productos de precio libre y productos «varios». Un encargado puede marcar un producto **agotado (86)** con el botón 86 de la pantalla de pedido o en Gestión → Productos: sigue visible en carta, atenuado, pero ningún terminal puede pedirlo hasta reactivarlo.
 - **Cocina**: «Enviar» imprime una comanda en cada impresora (cocina, barra…) según la familia o el producto.
+- **Pantalla de cocina (KDS)**: en **Cocina**, tarjetas grandes por mesa, tiempo y estación (cocina, barra…), ordenadas por antigüedad, con minutos en pantalla que avisan en ámbar a los 10 minutos y en rojo a los 20. Tocando una línea avanza pendiente → en preparación → listo → servido (y puede retroceder un paso si cocina se equivoca); los botones «Todo listo» y «Servido» despachan la tarjeta entera. Una línea anulada después de enviarla se sigue viendo en rojo con su motivo durante 2 horas. Actualización en tiempo real, sonido opcional al llegar una comanda y selector de estación para poner una pantalla en cocina y otra en barra. Convive con la comanda impresa: no la sustituye.
 - **Marchas y tiempos**: cada línea entra en un tiempo (bebidas, 1º, 2º o postre), por defecto el de su familia (configurable en Gestión → Familias) o el elegido en el selector de la pantalla de pedido. Se pueden enviar bebidas y primeros al principio y **marchar** después los segundos y el postre con sus botones; la comanda de cada marcha sale agrupada y con el tiempo en grande. Una línea pendiente se puede mover de tiempo; una ya enviada, no.
 - **Gestión de cuentas**: mover y juntar mesas, traspasar productos, dividir la cuenta por productos o a partes iguales, descuentos, anulaciones con motivo y proforma («cuenta»).
 - **Cobro**: efectivo con cálculo del cambio y botones de billetes, tarjeta, Bizum u otras formas de pago, pago mixto y pagos a cuenta.
@@ -83,7 +84,7 @@ server/          API REST + WebSocket
   services/      lógica de pedidos, caja e impresión (ESC/POS)
   crud.js        mantenimiento genérico de tablas
 client/src/      interfaz táctil (React)
-  pantallas/     Login, Sala, Pedido, Cobro, Caja, Tickets, admin/
+  pantallas/     Login, Sala, Cocina (KDS), Pedido, Cobro, Caja, Tickets, admin/
 docs/API.md      contrato de la API para comanderos
 test/            tests de integración de la API
 ```
@@ -92,5 +93,4 @@ test/            tests de integración de la API
 
 - **Comandero Android**: usará la API y los eventos documentados en `docs/API.md`.
 - **Verifactu (AEAT)**: el software de facturación tendrá que cumplir el Reglamento de Verifactu. Hoy los tickets ya se numeran de forma correlativa, no se pueden modificar una vez cobrados y se corrigen con rectificativos. Falta el encadenamiento con huella (hash), el código QR y el envío de registros a la AEAT.
-- Pantalla de cocina (KDS) como alternativa a la impresora de comandas.
 - Reservas, inventario y escandallos, informes por rangos de fechas y exportación a Excel.

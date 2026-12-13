@@ -283,14 +283,15 @@ class ServicioPedidos {
       if (l.estado === 'pendiente') this.db.run('DELETE FROM lineas_pedido WHERE id = ?', lineaId);
       else if (l.estado === 'enviado') {
         exigirRol(ctx, 'encargado', 'anular productos ya enviados a cocina');
-        this.db.run("UPDATE lineas_pedido SET estado = 'anulado', anulado_motivo = ? WHERE id = ?",
-          texto(motivo, 'motivo', { opcional: true }), lineaId);
+        this.db.run("UPDATE lineas_pedido SET estado = 'anulado', anulado_motivo = ?, anulado_en = ? WHERE id = ?",
+          texto(motivo, 'motivo', { opcional: true }), ahora(), lineaId);
         this.auditar(ctx, 'anular_linea', 'linea', lineaId, { nombre: l.nombre, cantidad: l.cantidad, motivo });
       }
       this.recalcular(l.pedido_id);
       this.comprobarPagado(l.pedido_id);
     });
     this.notificar(l.pedido_id);
+    this.eventos.emitir('cocina', { pedido_id: l.pedido_id, linea_id: lineaId, anulada: l.estado === 'enviado' });
     return this.obtener(l.pedido_id);
   }
 
@@ -329,7 +330,9 @@ class ServicioPedidos {
       const ids = pend.map((x) => x.id);
       const marca = ahora();
       this.db.run(
-        `UPDATE lineas_pedido SET estado = 'enviado', enviado_en = ?, marchado_en = ?
+        `UPDATE lineas_pedido SET estado = 'enviado', enviado_en = ?, marchado_en = ?,
+           estado_cocina = CASE WHEN estado_cocina = 'servido' THEN 'pendiente' ELSE estado_cocina END,
+           servido_en = CASE WHEN estado_cocina = 'servido' THEN NULL ELSE servido_en END
          WHERE id IN (${ids.map(() => '?').join(',')})`,
         marca, marca, ...ids
       );
@@ -524,9 +527,11 @@ class ServicioPedidos {
         this.db.run('UPDATE lineas_pedido SET cantidad = ? WHERE id = ?', l.cantidad - cant, l.id);
         this.db.run(
           `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
-             notas, impresora_id, tiempo, estado, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en)
+             notas, impresora_id, tiempo, estado, estado_cocina, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en,
+             preparando_en, listo_en, servido_en, anulado_en)
            SELECT ?, producto_id, nombre, ?, precio_unitario, impuesto_pct, modificadores_json, notas, impresora_id, tiempo, estado,
-             usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en FROM lineas_pedido WHERE id = ?`,
+             estado_cocina, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en,
+             preparando_en, listo_en, servido_en, anulado_en FROM lineas_pedido WHERE id = ?`,
           nuevoId, cant, l.id
         );
       }
@@ -547,8 +552,14 @@ class ServicioPedidos {
        version = version + 1 WHERE id = ?`,
       serieFinal, numeroTicket, turnoId, ahora(), id
     );
-    // Las líneas que quedaran sin enviar se dan por servidas.
-    this.db.run("UPDATE lineas_pedido SET estado = 'enviado', enviado_en = COALESCE(enviado_en, ?) WHERE pedido_id = ? AND estado = 'pendiente'", ahora(), id);
+    // Las líneas que quedaran sin enviar se dan por servidas, también en el KDS:
+    // cobrar una venta directa no debe dejar una comanda fantasma en cocina.
+    this.db.run(
+      `UPDATE lineas_pedido SET estado = 'enviado', enviado_en = COALESCE(enviado_en, ?),
+         estado_cocina = 'servido', servido_en = COALESCE(servido_en, ?)
+       WHERE pedido_id = ? AND estado = 'pendiente'`,
+      ahora(), ahora(), id
+    );
   }
 
   // Anula una cuenta abierta (nunca cobrada).
@@ -567,6 +578,7 @@ class ServicioPedidos {
       this.auditar(ctx, 'anular_pedido', 'pedido', id, { motivo, total: p.total });
     });
     this.notificar(id);
+    this.eventos.emitir('cocina', { pedido_id: id, anulada: true });
     return { ok: true };
   }
 
@@ -588,8 +600,8 @@ class ServicioPedidos {
       ).id;
       this.db.run(
         `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
-           notas, tiempo, estado, usuario_id, dispositivo_id, enviado_en, marchado_en)
-         SELECT ?, producto_id, nombre, -cantidad, precio_unitario, impuesto_pct, modificadores_json, notas, tiempo, 'enviado', ?, ?, enviado_en, marchado_en
+           notas, tiempo, estado, estado_cocina, usuario_id, dispositivo_id, enviado_en, marchado_en, servido_en)
+         SELECT ?, producto_id, nombre, -cantidad, precio_unitario, impuesto_pct, modificadores_json, notas, tiempo, 'enviado', 'servido', ?, ?, enviado_en, marchado_en, servido_en
          FROM lineas_pedido WHERE pedido_id = ? AND estado != 'anulado'`,
         nid, ctx.usuario.id, ctx.dispositivo_id, id
       );
