@@ -185,7 +185,8 @@ class ServicioPedidos {
              LEFT JOIN familias f ON f.id = p.familia_id WHERE p.id = ?`,
             entero(l.producto_id, 'producto_id')
           );
-          if (!prod || !prod.activo) throw err.noEncontrado('Producto no disponible');
+          if (!prod || !prod.activo) throw err.noEncontrado('Producto no encontrado');
+          if (!prod.disponible) throw err.conflicto(`Producto agotado: ${prod.nombre}`);
           productoId = prod.id;
           nombre = prod.nombre_corto || prod.nombre;
           precio = prod.precio_libre ? entero(l.precio, 'precio', { min: 0 }) : prod.precio;
@@ -243,8 +244,15 @@ class ServicioPedidos {
         if (datos.cantidad !== undefined || datos.precio !== undefined)
           throw err.conflicto('La línea ya se envió a cocina: anúlala o añade una nueva');
       }
-      if (datos.cantidad !== undefined)
-        this.db.run('UPDATE lineas_pedido SET cantidad = ? WHERE id = ?', numero(datos.cantidad, 'cantidad', { min: 0.001 }), lineaId);
+      if (datos.cantidad !== undefined) {
+        const cantidad = numero(datos.cantidad, 'cantidad', { min: 0.001 });
+        // Aumentar la cantidad es pedir más: tampoco vale si el producto se agotó.
+        if (cantidad > l.cantidad && l.producto_id) {
+          const prod = this.db.get('SELECT nombre, disponible FROM productos WHERE id = ?', l.producto_id);
+          if (prod && !prod.disponible) throw err.conflicto(`Producto agotado: ${prod.nombre}`);
+        }
+        this.db.run('UPDATE lineas_pedido SET cantidad = ? WHERE id = ?', cantidad, lineaId);
+      }
       if (datos.notas !== undefined)
         this.db.run('UPDATE lineas_pedido SET notas = ? WHERE id = ?', texto(datos.notas, 'notas', { opcional: true, max: 200 }), lineaId);
       if (datos.precio !== undefined) {
