@@ -12,6 +12,7 @@ const { Impresion } = require('./services/impresion');
 const { ServicioPedidos, exigirRol } = require('./services/pedidos');
 const { ServicioCaja } = require('./services/caja');
 const { ServicioCocina } = require('./services/cocina');
+const { ColaImpresion } = require('./services/colaImpresion');
 const { montarCrud } = require('./crud');
 const { comprobarPin, nuevoToken, err, ErrorApi, entero, texto } = require('./util');
 
@@ -33,12 +34,18 @@ async function crearServidor({
   imprimirWindows = null,
   datosDemo = true,
   limiteLogin = {},
+  colaImpresion: opcionesCola = {},
   log = console.log,
 } = {}) {
   const db = abrirBaseDatos(ficheroDb, { datosDemo });
   const eventos = new Eventos();
-  const impresion = new Impresion({ imprimirWindows, alAviso: (m) => { log(m); eventos.emitir('aviso', { mensaje: m }); } });
-  const pedidos = new ServicioPedidos(db, impresion, eventos);
+  // Sin alAviso aquí: avisa la cola al primer fallo, para no duplicar toasts.
+  const impresion = new Impresion({ imprimirWindows });
+  const colaImpresion = new ColaImpresion(db, impresion, eventos, {
+    ...opcionesCola,
+    alAviso: opcionesCola.alAviso || ((m) => log(m)),
+  });
+  const pedidos = new ServicioPedidos(db, impresion, eventos, colaImpresion);
   const caja = new ServicioCaja(db, impresion, eventos, pedidos);
   const cocina = new ServicioCocina(db, eventos, pedidos);
 
@@ -238,11 +245,30 @@ async function crearServidor({
   api.post('/pedidos/:id/reimprimir', async (req, res) => {
     const p = pedidos.obtener(id(req));
     const txt = pedidos.textoTicket(p, { proforma: p.estado === 'abierto' });
-    res.json({ texto: txt, ...(await impresion.imprimir(pedidos.impresoraTickets(), txt)) });
+    const resultado = await pedidos.imprimirEnCola({
+      impresora: pedidos.impresoraTickets(), texto: txt,
+      tipo: p.estado === 'abierto' ? 'cuenta' : 'ticket', pedido_id: p.id, ctx: req.ctx,
+      descripcion: pedidos.descripcionPedido(p, p.estado === 'abierto' ? 'cuenta (reimpresión)' : `ticket ${p.serie}-${p.numero} (reimpresión)`),
+    });
+    res.json({ texto: txt, ...resultado });
   });
+  api.post('/pedidos/:id/reimprimir-comanda', async (req, res) =>
+    res.json(await pedidos.reimprimirComanda(id(req), req.body || {}, req.ctx)));
   api.post('/cajon', async (req, res) => {
     pedidos.auditar(req.ctx, 'abrir_cajon', null, null, null);
-    res.json(await pedidos.abrirCajon());
+    res.json(await pedidos.abrirCajon(req.ctx));
+  });
+
+  // ---------- Cola de impresión ----------
+  // Ver y reintentar puede hacerlo cualquier usuario autenticado (es quien
+  // está delante de la impresora); cancelar un trabajo exige encargado,
+  // porque es renunciar a que ese papel salga.
+  api.get('/impresion/trabajos', (req, res) => res.json(colaImpresion.listar(req.query)));
+  api.post('/impresion/trabajos/:id/reintentar', async (req, res) =>
+    res.json(await colaImpresion.reintentar(id(req), req.ctx, (c, a, e, i, d) => pedidos.auditar(c, a, e, i, d))));
+  api.post('/impresion/trabajos/:id/cancelar', (req, res) => {
+    exigirRol(req.ctx, 'encargado', 'cancelar trabajos de impresión');
+    res.json(colaImpresion.cancelar(id(req), req.ctx, (c, a, e, i, d) => pedidos.auditar(c, a, e, i, d)));
   });
 
   // ---------- Cocina (KDS) ----------
@@ -273,7 +299,12 @@ async function crearServidor({
     const t = db.get('SELECT * FROM turnos WHERE id = ?', id(req));
     if (!t) throw err.noEncontrado('Turno no encontrado');
     const inf = t.resumen_json ? JSON.parse(t.resumen_json) : caja.informe(t.id);
-    res.json(await impresion.imprimir(pedidos.impresoraTickets(), caja.textoInforme(t, inf, t.cerrado_en ? 'Z' : 'X')));
+    res.json(await pedidos.imprimirEnCola({
+      impresora: pedidos.impresoraTickets(),
+      texto: caja.textoInforme(t, inf, t.cerrado_en ? 'Z' : 'X'),
+      tipo: 'informe', ctx: req.ctx,
+      descripcion: `Informe ${t.cerrado_en ? 'Z' : 'X'} · turno ${t.id}`,
+    }));
   });
 
   // ---------- Configuración ----------
@@ -312,7 +343,12 @@ async function crearServidor({
     const ancho = imp.ancho_caracteres;
     const txt = ['Tikeo - pagina de prueba', '-'.repeat(ancho), `Impresora: ${imp.nombre}`, `Ancho: ${ancho} caracteres`,
       'Acentos: áéíóú ñÑ ¿? ¡! €', '1234567890'.repeat(Math.ceil(ancho / 10)).slice(0, ancho), '-'.repeat(ancho)].join('\n');
-    res.json(await impresion.imprimir({ ...imp, activa: 1 }, txt));
+    // La prueba también pasa por la cola, forzando activa para poder probar
+    // una impresora recién creada o desactivada.
+    res.json(await pedidos.imprimirEnCola({
+      impresora: { ...imp, activa: 1 }, texto: txt, tipo: 'prueba', ctx: req.ctx,
+      descripcion: `Página de prueba · ${imp.nombre}`,
+    }));
   });
 
   montarCrud(api, { db, eventos });
@@ -342,9 +378,10 @@ async function crearServidor({
   eventos.conectar(httpServer, validarToken);
 
   const servidor = {
-    app, db, eventos, pedidos, caja, cocina, puerto,
+    app, db, eventos, pedidos, caja, cocina, colaImpresion, puerto,
     ips: ipsLocales,
     cerrar: () => new Promise((resolve) => {
+      colaImpresion.cerrar();
       eventos.cerrar();
       httpServer.close(() => { db.close(); resolve(); });
       httpServer.closeAllConnections?.();
