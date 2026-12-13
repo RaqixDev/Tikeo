@@ -283,6 +283,22 @@ const MIGRACIONES = [
       ALTER TABLE lineas_pedido ADD COLUMN marchado_en TEXT;
     `,
   },
+  {
+    version: 4,
+    nombre: 'pantalla de cocina (KDS)',
+    // Estado de preparación de cada línea ya enviada: pendiente ->
+    // en_preparacion -> listo -> servido. anulado_en permite mostrar en el
+    // KDS, durante un rato, el aviso de una línea anulada tras enviarla.
+    sql: `
+      ALTER TABLE lineas_pedido ADD COLUMN estado_cocina TEXT NOT NULL DEFAULT 'pendiente'
+        CHECK (estado_cocina IN ('pendiente','en_preparacion','listo','servido'));
+      ALTER TABLE lineas_pedido ADD COLUMN preparando_en TEXT;
+      ALTER TABLE lineas_pedido ADD COLUMN listo_en TEXT;
+      ALTER TABLE lineas_pedido ADD COLUMN servido_en TEXT;
+      ALTER TABLE lineas_pedido ADD COLUMN anulado_en TEXT;
+      CREATE INDEX idx_lineas_cocina ON lineas_pedido(estado, estado_cocina, enviado_en);
+    `,
+  },
 ];
 
 module.exports = { MIGRACIONES };
