@@ -159,7 +159,7 @@ export default function Cocina() {
           Sin comandas pendientes
         </div>
       ) : (
-        <div className="kds-rejilla">
+        <div className={`kds-rejilla ${comandas.length > 4 ? 'compacta' : ''}`}>
           {comandas.map((t) => {
             const activas = t.lineas.filter((l) => !l.anulada);
             const todoListo = activas.length > 0 && activas.every((l) => l.estado_cocina === 'listo' || l.estado_cocina === 'servido');
@@ -172,7 +172,7 @@ export default function Cocina() {
               <article
                 key={t.id}
                 ref={(el) => { if (el) tarjetasRef.current.set(t.id, el); else tarjetasRef.current.delete(t.id); }}
-                className={`kds-tarjeta ${claseAntiguedad} estado-${t.estado_cocina} ${resaltada === t.id ? 'resaltada' : ''}`}
+                className={`kds-tarjeta ${claseAntiguedad} estado-${t.estado_cocina} ${t.lineas.length > 8 ? 'larga' : ''} ${resaltada === t.id ? 'resaltada' : ''}`}
               >
                 <header className="kds-cab">
                   <div className="kds-mesa">
