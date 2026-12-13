@@ -78,10 +78,22 @@ function validarTiempo(v, nombre = 'tiempo') {
   return Number(v);
 }
 
-const ahora = () => {
-  const d = new Date();
+const ahora = () => fechaHora(Date.now());
+
+// Milisegundos (o Date) -> 'YYYY-MM-DD HH:MM:SS' en hora local, el formato
+// de fechas de toda la base de datos (comparable como texto).
+function fechaHora(ms) {
+  const d = ms instanceof Date ? ms : new Date(ms);
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-};
+}
 
-module.exports = { hashPin, comprobarPin, nuevoToken, ErrorApi, err, entero, numero, texto, bool, ahora, validarTiempo, NOMBRES_TIEMPO, ETIQUETAS_TIEMPO };
+// Igual, con milisegundos: para vencimientos cortos (reintentos de impresión)
+// truncar a segundos adelantaría el intento hasta un segundo. Sigue siendo
+// comparable como texto contra el formato sin milisegundos.
+function fechaHoraMs(ms) {
+  const d = ms instanceof Date ? ms : new Date(ms);
+  return `${fechaHora(d)}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+}
+
+module.exports = { hashPin, comprobarPin, nuevoToken, ErrorApi, err, entero, numero, texto, bool, ahora, fechaHora, fechaHoraMs, validarTiempo, NOMBRES_TIEMPO, ETIQUETAS_TIEMPO };

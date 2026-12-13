@@ -8,6 +8,7 @@ import Cocina from './pantallas/Cocina';
 import Pedido from './pantallas/Pedido';
 import Caja from './pantallas/Caja';
 import Tickets from './pantallas/Tickets';
+import Impresion, { AvisoImpresion } from './pantallas/Impresion';
 import Admin from './pantallas/admin/Admin';
 
 const CtxApp = createContext(null);
@@ -92,9 +93,11 @@ export default function App() {
             </button>
           </div>
         </header>
+        <AvisoImpresion ir={ir} />
         <main className="contenido">
           {pantalla.nombre === 'sala' && <Sala />}
           {pantalla.nombre === 'cocina' && <Cocina />}
+          {pantalla.nombre === 'impresion' && <Impresion />}
           {pantalla.nombre === 'pedido' && <Pedido key={pantalla.pedidoId} pedidoId={pantalla.pedidoId} />}
           {pantalla.nombre === 'caja' && <Caja />}
           {pantalla.nombre === 'tickets' && <Tickets />}

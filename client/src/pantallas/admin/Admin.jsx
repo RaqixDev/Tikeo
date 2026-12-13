@@ -5,6 +5,7 @@ import { useUI } from '../../componentes/ui';
 import { useDatos, euros, esAdmin } from '../../util';
 import Mantenimiento, { Campo, colorPunto, si } from './Mantenimiento';
 import EditorSala from './EditorSala';
+import { PanelImpresion } from '../Impresion';
 
 const OPCIONES_TIEMPO = [
   { valor: 0, texto: 'Bebidas' },
@@ -29,6 +30,7 @@ export default function Admin() {
       ['empresa', 'Empresa y ticket', '🏪'],
       ['terminales', 'Terminales y red', '📶'],
     ] : []),
+    ['impresion', 'Cola de impresión', '🖨'],
     ['registro', 'Registro de acciones', '📋'],
   ];
   const [sec, setSec] = useState('productos');
@@ -50,6 +52,7 @@ export default function Admin() {
         {sec === 'impuestos' && <Impuestos />}
         {sec === 'empresa' && <Empresa />}
         {sec === 'terminales' && <Terminales />}
+        {sec === 'impresion' && <PanelImpresion />}
         {sec === 'registro' && <Registro />}
       </div>
     </div>
@@ -233,7 +236,7 @@ function BotonPrueba({ id }) {
   const probar = async () => {
     try {
       const r = await post(`/impresoras/${id}/prueba`);
-      ui.aviso(r.impreso ? 'Página de prueba enviada' : r.error || 'Impresora sin salida configurada', r.impreso ? 'ok' : 'error');
+      ui.aviso(r.impreso ? 'Página de prueba impresa' : r.error ? `${r.error}. Queda en la cola de impresión.` : 'Impresora sin salida configurada', r.impreso ? 'ok' : 'error', 6000);
     } catch (e) { ui.error(e); }
   };
   return <button type="button" className="btn" onClick={probar}>🖨 Imprimir prueba (guarda antes los cambios)</button>;
@@ -354,6 +357,7 @@ function Registro() {
   const NOMBRES = {
     anular_linea: 'Anulación de producto', anular_pedido: 'Anulación de cuenta', descuento: 'Descuento', cambio_precio: 'Cambio de precio',
     cobro: 'Cobro', mover: 'Mover / juntar', rectificar: 'Devolución', abrir_cajon: 'Apertura de cajón', caja_entrada: 'Entrada de caja', caja_salida: 'Salida de caja',
+    reimprimir_comanda: 'Reimpresión de comanda', impresion_reintentar: 'Reintento de impresión', impresion_cancelar: 'Cancelación de impresión',
   };
   if (!filas) return <div className="cargando">Cargando…</div>;
   return (

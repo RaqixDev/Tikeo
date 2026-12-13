@@ -372,7 +372,7 @@ test('migración v3 sobre una base v2', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5]);
       assert.equal(db.get('SELECT tiempo_defecto FROM familias WHERE id = 1').tiempo_defecto, 1);
       const linea = db.get('SELECT tiempo, marchado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 1);
@@ -535,7 +535,7 @@ test('migración v4 sobre una base v3', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5]);
       const linea = db.get('SELECT tiempo, estado_cocina, preparando_en, listo_en, servido_en, anulado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 2);
       assert.equal(linea.estado_cocina, 'pendiente');
@@ -543,6 +543,244 @@ test('migración v4 sobre una base v3', async () => {
       assert.equal(linea.listo_en, null);
       assert.equal(linea.servido_en, null);
       assert.equal(linea.anulado_en, null);
+    } finally {
+      db.close();
+    }
+  } finally {
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  }
+});
+
+// ---------- Cola de impresión (0.2) ----------
+
+// Servidor propio con impresora falsa inyectada en la cola.
+async function servidorCola(opcionesCola, ficheroDb = ':memory:') {
+  const srv = await crearServidor({
+    ficheroDb, puerto: 0, host: '127.0.0.1', log: () => {}, colaImpresion: opcionesCola,
+  });
+  const baseLocal = `http://127.0.0.1:${srv.puerto}/api`;
+  const llamar = async (metodo, ruta, cuerpo, token) => {
+    const r = await fetch(baseLocal + ruta, {
+      method: metodo,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+    });
+    return { estado: r.status, datos: await r.json() };
+  };
+  const admin = (await llamar('POST', '/auth/login', { pin: '1234' })).datos.token;
+  const camarero = (await llamar('POST', '/auth/login', { pin: '1111' })).datos.token;
+  // La impresora de cocina demo es 'ninguna': la convertimos en red para que encole.
+  srv.db.run("UPDATE impresoras SET tipo = 'red', direccion = '192.0.2.50:9100' WHERE nombre = 'Cocina'");
+  return { srv, llamar, admin, camarero };
+}
+
+async function pedidoConEntrecot(llamar, camarero) {
+  const cat = (await llamar('GET', '/catalogo', null, camarero)).datos;
+  const entrecot = cat.productos.find((p) => p.nombre === 'Entrecot');
+  const alPunto = cat.modificadores.find((m) => m.nombre === 'Al punto');
+  const mesa = (await llamar('GET', '/sala', null, camarero)).datos.zonas[0].mesas[0];
+  const p = (await llamar('POST', '/pedidos', { mesa_id: mesa.id, comensales: 2 }, camarero)).datos;
+  await llamar('POST', `/pedidos/${p.id}/lineas`,
+    { lineas: [{ producto_id: entrecot.id, modificadores: [alPunto.id] }] }, camarero);
+  return p;
+}
+
+test('cola de impresión: falla dos veces y el reintento automático lo envía', async () => {
+  let reloj = Date.now();
+  let fallosQueQuedan = 2;
+  const impresos = [];
+  const { srv, llamar, camarero } = await servidorCola({
+    autoIniciar: false,
+    ahora: () => reloj,
+    esperasMs: [1000, 2000, 4000],
+    imprimir: async (trabajo) => {
+      if (fallosQueQuedan-- > 0) throw new Error('Impresora sin papel');
+      impresos.push(trabajo.texto);
+      return { impreso: true };
+    },
+  });
+  try {
+    const p = await pedidoConEntrecot(llamar, camarero);
+    const r = await llamar('POST', `/pedidos/${p.id}/enviar`, {}, camarero);
+    assert.equal(r.estado, 200);
+    assert.equal(r.datos.enviadas, 1);
+    assert.equal(r.datos.comandas[0].impreso, false);
+    assert.equal(r.datos.comandas[0].estado_impresion, 'error');
+    assert.match(r.datos.comandas[0].error, /sin papel/);
+    const trabajoId = r.datos.comandas[0].trabajo_id;
+    assert.ok(trabajoId);
+
+    let cola = (await llamar('GET', '/impresion/trabajos?estado=error', null, camarero)).datos;
+    assert.equal(cola.resumen.errores, 1);
+    assert.equal(cola.trabajos[0].intentos, 1);
+    assert.match(cola.trabajos[0].texto, /Entrecot/);
+    assert.equal(cola.trabajos[0].impresora_nombre, 'Cocina');
+    assert.equal(cola.trabajos[0].direccion, '192.0.2.50:9100');
+
+    // Antes de que venza la espera no se reintenta.
+    reloj += 500;
+    await srv.colaImpresion.procesar();
+    assert.equal(srv.colaImpresion.obtener(trabajoId).intentos, 1);
+
+    // Al vencer, segundo intento: sigue fallando y la espera crece.
+    reloj += 600;
+    await srv.colaImpresion.procesar();
+    let trabajo = srv.colaImpresion.obtener(trabajoId);
+    assert.equal(trabajo.estado, 'error');
+    assert.equal(trabajo.intentos, 2);
+    assert.ok(trabajo.proximo_intento_en > trabajo.ultimo_intento_en);
+
+    // Tercer intento: la impresora vuelve y el trabajo sale.
+    reloj += 2100;
+    await srv.colaImpresion.procesar();
+    trabajo = srv.colaImpresion.obtener(trabajoId);
+    assert.equal(trabajo.estado, 'enviado');
+    assert.equal(trabajo.intentos, 3);
+    assert.ok(trabajo.enviado_en);
+    assert.equal(trabajo.ultimo_error, null);
+    assert.equal(trabajo.proximo_intento_en, null);
+    assert.equal(impresos.length, 1);
+    cola = (await llamar('GET', '/impresion/trabajos?estado=enviado', null, camarero)).datos;
+    assert.equal(cola.resumen.errores, 0);
+    assert.equal(cola.trabajos[0].id, trabajoId);
+  } finally {
+    await srv.cerrar();
+  }
+});
+
+test('enviar a cocina con la impresora caída no pierde la comanda ni el KDS', async () => {
+  const { srv, llamar, admin, camarero } = await servidorCola({
+    autoIniciar: false,
+    imprimir: async () => { throw new Error('No se pudo conectar con la impresora'); },
+  });
+  try {
+    const p = await pedidoConEntrecot(llamar, camarero);
+    const r = await llamar('POST', `/pedidos/${p.id}/enviar`, {}, camarero);
+    assert.equal(r.estado, 200);
+    assert.equal(r.datos.pedido.lineas[0].estado, 'enviado');
+    assert.equal(r.datos.comandas[0].estado_impresion, 'error');
+
+    // La tarjeta sigue en cocina aunque no haya papel.
+    const cocina = (await llamar('GET', '/cocina', null, camarero)).datos;
+    assert.equal(cocina.comandas.length, 1);
+    assert.equal(cocina.comandas[0].lineas[0].nombre, 'Entrecot');
+
+    // Y el trabajo en error se ve por la API, con mesa y descripción.
+    const cola = (await llamar('GET', '/impresion/trabajos', null, camarero)).datos;
+    assert.equal(cola.trabajos.length, 1);
+    assert.match(cola.trabajos[0].descripcion, /Mesa 1 · comanda/);
+    const trabajoId = cola.trabajos[0].id;
+
+    // Reimprimir la comanda encola un trabajo nuevo, marcado como reimpresión.
+    const re = await llamar('POST', `/pedidos/${p.id}/reimprimir-comanda`, {}, camarero);
+    assert.equal(re.estado, 200);
+    assert.equal(re.datos.reimpresas, 1);
+    assert.match(re.datos.comandas[0].texto, /REIMPRESIÓN/);
+    assert.notEqual(re.datos.comandas[0].trabajo_id, trabajoId);
+    assert.equal((await llamar('GET', '/impresion/trabajos', null, camarero)).datos.trabajos.length, 2);
+
+    // Un camarero puede reintentar, pero no cancelar.
+    const reintento = await llamar('POST', `/impresion/trabajos/${trabajoId}/reintentar`, {}, camarero);
+    assert.equal(reintento.estado, 200);
+    assert.equal(reintento.datos.estado_impresion, 'error');
+    assert.equal(reintento.datos.intentos, 2);
+    assert.equal((await llamar('POST', `/impresion/trabajos/${trabajoId}/cancelar`, {}, camarero)).estado, 403);
+
+    // El encargado sí cancela; después ya no se puede reintentar.
+    const cancelado = await llamar('POST', `/impresion/trabajos/${trabajoId}/cancelar`, {}, admin);
+    assert.equal(cancelado.estado, 200);
+    assert.equal(cancelado.datos.estado_impresion, 'cancelado');
+    assert.equal((await llamar('POST', `/impresion/trabajos/${trabajoId}/reintentar`, {}, admin)).estado, 409);
+    assert.equal((await llamar('POST', '/impresion/trabajos/99999/reintentar', {}, admin)).estado, 404);
+    assert.equal((await llamar('GET', '/impresion/trabajos?estado=raro', null, admin)).estado, 400);
+
+    // Reintento y cancelación quedan auditados.
+    const acciones = srv.db.all(
+      "SELECT accion FROM auditoria WHERE accion IN ('impresion_reintentar','impresion_cancelar','reimprimir_comanda') ORDER BY id"
+    ).map((a) => a.accion);
+    assert.deepEqual(acciones, ['reimprimir_comanda', 'impresion_reintentar', 'impresion_cancelar']);
+  } finally {
+    await srv.cerrar();
+  }
+});
+
+test('la cola se reanuda al arrancar el servidor', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'tikeo-cola-'));
+  const fichero = path.join(carpeta, 'tikeo.db');
+  try {
+    // Primera sesión: impresora caída, el trabajo queda en error vencido.
+    let sesion = await servidorCola({
+      autoIniciar: false,
+      esperasMs: [10],
+      imprimir: async () => { throw new Error('Impresora apagada'); },
+    }, fichero);
+    const p = await pedidoConEntrecot(sesion.llamar, sesion.camarero);
+    const r = await sesion.llamar('POST', `/pedidos/${p.id}/enviar`, {}, sesion.camarero);
+    assert.equal(r.datos.comandas[0].estado_impresion, 'error');
+    const trabajoId = r.datos.comandas[0].trabajo_id;
+    await sesion.srv.cerrar();
+
+    // Segunda sesión con la impresora ya encendida: sale solo al arrancar.
+    const impresos = [];
+    sesion = await servidorCola({
+      intervaloMs: 50,
+      imprimir: async (trabajo) => { impresos.push(trabajo.id); return { impreso: true }; },
+    }, fichero);
+    try {
+      const limite = Date.now() + 5000;
+      let trabajo;
+      do {
+        trabajo = sesion.srv.colaImpresion.obtener(trabajoId);
+        if (trabajo.estado === 'enviado') break;
+        await new Promise((res) => setTimeout(res, 50));
+      } while (Date.now() < limite);
+      assert.equal(trabajo.estado, 'enviado');
+      assert.deepEqual(impresos, [trabajoId]);
+    } finally {
+      await sesion.srv.cerrar();
+    }
+  } finally {
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  }
+});
+
+test('migración v5 sobre una base v4', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRACIONES } = require('../server/db/schema');
+  const { abrirBaseDatos } = require('../server/db');
+
+  const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'tikeo-v4-'));
+  const fichero = path.join(carpeta, 'tikeo.db');
+  try {
+    const vieja = new DatabaseSync(fichero);
+    vieja.exec('CREATE TABLE migraciones (version INTEGER PRIMARY KEY, nombre TEXT, aplicada_en TEXT)');
+    for (const m of MIGRACIONES.filter((x) => x.version <= 4)) {
+      vieja.exec(m.sql);
+      vieja.prepare('INSERT INTO migraciones (version, nombre) VALUES (?, ?)').run(m.version, m.nombre);
+    }
+    vieja.prepare("INSERT INTO pedidos (nombre) VALUES ('Mesa antigua')").run();
+    vieja.close();
+
+    const db = abrirBaseDatos(fichero);
+    try {
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5]);
+      const columnas = db.all('PRAGMA table_info(trabajos_impresion)').map((c) => c.name);
+      for (const col of ['impresora_id', 'impresora_nombre', 'tipo_impresora', 'direccion', 'ancho_caracteres',
+        'tipo', 'pedido_id', 'texto', 'estado', 'intentos', 'ultimo_error', 'creado_en',
+        'proximo_intento_en', 'enviado_en', 'usuario_id'])
+        assert.ok(columnas.includes(col), `falta la columna ${col}`);
+      const indices = db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'trabajos_impresion'").map((i) => i.name);
+      assert.ok(indices.includes('idx_trabajos_impresion_estado'));
+      assert.ok(indices.includes('idx_trabajos_impresion_pedido'));
+      // Lo anterior sigue ahí y la cola nace vacía.
+      assert.equal(db.get('SELECT nombre FROM pedidos WHERE id = 1').nombre, 'Mesa antigua');
+      assert.equal(db.get('SELECT COUNT(*) AS n FROM trabajos_impresion').n, 0);
     } finally {
       db.close();
     }

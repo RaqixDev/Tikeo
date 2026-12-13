@@ -157,7 +157,11 @@ comanda por impresora agrupada por tiempo, con el tiempo en grande (`*** MARCHA 
 Sin parámetros, `/enviar` sigue enviando todo lo pendiente, como antes. La respuesta trae
 `{ enviadas, comandas, tiempos, pedido }` (`marchar` añade `tiempo` y `marchadas`); si no hay nada
 pendiente de ese tiempo, `enviadas`/`marchadas` es 0, `comandas` va vacío y `mensaje` lo explica.
-El evento WebSocket `comanda` incluye `tiempos` y `marcha`.
+El evento WebSocket `comanda` incluye `tiempos` y `marcha`. Cada elemento de `comandas` trae
+`impresora`, `impresora_id`, `texto`, `impreso` y, si la impresora es real, `trabajo_id`,
+`estado_impresion` e `intentos` de la cola de impresión (ver abajo); `error` si el primer
+intento falló. Sin impresora real (tipo `ninguna`, inactiva o sin configurar) no se encola
+nada y la respuesta lleva `sin_impresora: true`.
 
 ### Cocina (KDS)
 
@@ -186,6 +190,47 @@ el botón de tarjeta, que marca todo listo o servido de golpe) y un estado desco
 Al servirse todo, la tarjeta desaparece. Una línea anulada después de enviarla —o una cuenta
 anulada con líneas enviadas— se sigue viendo como aviso, con `anulada: true` y su motivo, durante
 2 horas. Cada cambio emite el evento WebSocket `cocina` y queda en auditoría.
+
+### Cola de impresión
+
+Toda impresión (comanda, ticket, cuenta, informe X/Z, apertura de cajón y página de prueba)
+es un **trabajo persistente** con copia del destino (nombre, tipo, dirección y ancho) y del
+texto. Se hace un primer intento dentro de la operación —la respuesta sigue diciendo
+`impreso: true|false`— y, si la impresora no responde, el trabajo queda en `error` y se
+reintenta solo con espera creciente: **5 s, 15 s, 30 s, 60 s y después cada 60 s**. Al
+arrancar el servidor se reanudan los trabajos pendientes o en error de la sesión anterior.
+Cobrar o enviar a cocina nunca se bloquea minutos por una impresora muerta: la operación
+termina y el TPV avisa.
+
+Semántica «al menos una vez»: si la impresora imprimió pero falló la confirmación, un
+reintento puede duplicar el papel. Antes de reintentar a mano conviene mirar `intentos` y
+`ultimo_error`.
+
+```http
+GET  /api/impresion/trabajos                 → { generado_en, resumen, trabajos }
+GET  /api/impresion/trabajos?estado=error    → solo ese estado (pendiente|enviado|error|cancelado)
+POST /api/impresion/trabajos/:id/reintentar  → reintenta ya; { impreso, error?, trabajo_id, estado_impresion, intentos, trabajo }
+POST /api/impresion/trabajos/:id/cancelar    (encargado) → no se imprimirá
+POST /api/pedidos/:id/reimprimir-comanda     { tiempo? } → { reimpresas, comandas, pedido }
+```
+
+`resumen` es `{ pendientes, errores, mas_antiguo_en }`, para el aviso fijo del TPV. Cada
+trabajo trae `id, impresora_id, impresora_nombre, tipo_impresora, direccion, ancho_caracteres,
+tipo` (`comanda|ticket|cuenta|informe|cajon|prueba`), `pedido_id, mesa_nombre, descripcion,
+texto, opciones, estado, intentos, ultimo_error, creado_en, ultimo_intento_en,
+proximo_intento_en, enviado_en, cancelado_en, usuario_id, usuario_nombre`. Un estado no
+válido en el filtro responde **400**; reintentar un trabajo ya impreso o cancelado, **409**;
+cancelar exige encargado (**403** para un camarero). Reintento manual, cancelación y
+reimpresión de comanda quedan en auditoría.
+
+`reimprimir-comanda` encola trabajos **nuevos** con lo ya enviado a cocina, agrupado por
+estación (y solo ese `tiempo` si se indica), con `*** REIMPRESIÓN ***` en el papel para que
+cocina no lo prepare dos veces sin darse cuenta. Si aún no se envió nada, `reimpresas` es 0
+y `mensaje` lo explica. Las respuestas de cuenta, ticket al cobrar (`impresion`), reimprimir
+ticket, informe, cajón y prueba llevan los mismos campos `impreso`, `error`, `trabajo_id`,
+`estado_impresion` e `intentos`. Cada cambio de un trabajo emite el evento WebSocket
+`impresion` con `{ accion, trabajo }` (`encolado|enviado|error|reintentar|cancelado`); al
+primer fallo se emite además un `aviso`.
 
 ### Cobro
 
@@ -232,6 +277,7 @@ Cada mensaje tiene la forma `{ "tipo": "...", "datos": {...}, "ts": 176538960000
 | `caja` | `{ turno_id }` | Recargar el estado de la caja |
 | `comanda` | `{ pedido_id, mesa_id, tiempos, marcha }` | Se ha enviado/marchado una comanda a cocina |
 | `cocina` | `{ pedido_id, linea_id?, estado_cocina?, anulada? }` | Recargar `GET /api/cocina` (KDS) |
+| `impresion` | `{ accion, trabajo }` | Actualizar el aviso y el panel de la cola de impresión |
 | `config`, `usuarios` | | Recargar si hace falta |
 | `aviso` | `{ mensaje }` | Mostrarlo (p. ej. una impresora no responde) |
 

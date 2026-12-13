@@ -1,5 +1,5 @@
 // Notificaciones en tiempo real por WebSocket (/ws?token=...).
-// Mensajes: { tipo: 'pedido'|'sala'|'catalogo'|'caja'|'comanda'|'cocina'|'config'|'usuarios'|'aviso', datos, ts }
+// Mensajes: { tipo: 'pedido'|'sala'|'catalogo'|'caja'|'comanda'|'cocina'|'impresion'|'config'|'usuarios'|'aviso', datos, ts }
 // Los clientes (TPV y comanderos) reaccionan recargando lo que tengan en pantalla.
 const { WebSocketServer } = require('ws');
 
@@ -32,7 +32,7 @@ class Eventos {
   emitir(tipo, datos = {}) {
     if (!this.wss) return;
     const clave = tipo === 'pedido' ? `pedido:${datos.id}` : tipo;
-    if (tipo === 'aviso' || tipo === 'comanda') return this.enviar(tipo, datos);
+    if (tipo === 'aviso' || tipo === 'comanda' || tipo === 'impresion') return this.enviar(tipo, datos);
     clearTimeout(this.pendientes.get(clave));
     this.pendientes.set(clave, setTimeout(() => {
       this.pendientes.delete(clave);
