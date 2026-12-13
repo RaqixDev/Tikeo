@@ -1,4 +1,4 @@
-const { err, entero, numero, texto, ahora } = require('../util');
+const { err, entero, numero, texto, ahora, validarTiempo, NOMBRES_TIEMPO } = require('../util');
 const { textoTicket, textoComanda } = require('./impresion');
 
 const ROLES = { camarero: 1, encargado: 2, admin: 3 };
@@ -31,7 +31,7 @@ class ServicioPedidos {
     p.lineas = this.db
       .all(
         `SELECT l.*, u.nombre AS usuario_nombre FROM lineas_pedido l
-         LEFT JOIN usuarios u ON u.id = l.usuario_id WHERE l.pedido_id = ? ORDER BY l.id`,
+         LEFT JOIN usuarios u ON u.id = l.usuario_id WHERE l.pedido_id = ? ORDER BY l.tiempo, l.id`,
         id
       )
       .map((l) => ({ ...l, modificadores: l.modificadores_json ? JSON.parse(l.modificadores_json) : [] }));
@@ -169,7 +169,8 @@ class ServicioPedidos {
     return this.obtener(id);
   }
 
-  // lineas: [{ producto_id, cantidad, modificadores: [id...], notas, precio (solo precio libre) }]
+  // lineas: [{ producto_id, cantidad, modificadores: [id...], notas, precio (solo precio libre), tiempo? }]
+  // Sin `tiempo`, la línea hereda el tiempo_defecto de la familia del producto (1 si no tiene).
   // También se admiten líneas sin producto ("varios"): { nombre, precio, impuesto_pct }
   agregarLineas(id, lineas, ctx) {
     if (!Array.isArray(lineas) || !lineas.length) throw err.peticion('No hay líneas que añadir');
@@ -177,10 +178,10 @@ class ServicioPedidos {
       this.abierto(id);
       for (const l of lineas) {
         const cantidad = numero(l.cantidad ?? 1, 'cantidad', { min: 0.001 });
-        let nombre, precio, impuestoPct, productoId = null, impresoraId = null, mods = [];
+        let nombre, precio, impuestoPct, productoId = null, impresoraId = null, mods = [], tiempoDefecto = 1;
         if (l.producto_id) {
           const prod = this.db.get(
-            `SELECT p.*, i.porcentaje AS iva, f.impresora_id AS impresora_familia
+            `SELECT p.*, i.porcentaje AS iva, f.impresora_id AS impresora_familia, f.tiempo_defecto AS tiempo_familia
              FROM productos p LEFT JOIN impuestos i ON i.id = p.impuesto_id
              LEFT JOIN familias f ON f.id = p.familia_id WHERE p.id = ?`,
             entero(l.producto_id, 'producto_id')
@@ -192,6 +193,7 @@ class ServicioPedidos {
           precio = prod.precio_libre ? entero(l.precio, 'precio', { min: 0 }) : prod.precio;
           impuestoPct = prod.iva ?? 0;
           impresoraId = prod.impresora_id ?? prod.impresora_familia ?? null;
+          tiempoDefecto = prod.tiempo_familia ?? 1;
           mods = this.validarModificadores(prod.id, l.modificadores || []);
         } else {
           nombre = texto(l.nombre, 'nombre', { max: 80 });
@@ -199,14 +201,15 @@ class ServicioPedidos {
           impuestoPct = numero(l.impuesto_pct ?? 10, 'impuesto_pct', { min: 0 });
         }
         precio += mods.reduce((s, m) => s + m.precio, 0);
+        const tiempo = l.tiempo !== undefined ? validarTiempo(l.tiempo) : tiempoDefecto;
         this.db.run(
           `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct,
-             modificadores_json, notas, impresora_id, usuario_id, dispositivo_id)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+             modificadores_json, notas, impresora_id, tiempo, usuario_id, dispositivo_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
           id, productoId, nombre, cantidad, precio, impuestoPct,
           mods.length ? JSON.stringify(mods) : null,
           texto(l.notas, 'notas', { opcional: true, max: 200 }),
-          impresoraId, ctx.usuario.id, ctx.dispositivo_id
+          impresoraId, tiempo, ctx.usuario.id, ctx.dispositivo_id
         );
       }
       this.recalcular(id);
@@ -241,9 +244,13 @@ class ServicioPedidos {
     this.db.tx(() => {
       this.abierto(l.pedido_id);
       if (l.estado !== 'pendiente') {
+        if (datos.tiempo !== undefined && validarTiempo(datos.tiempo) !== l.tiempo)
+          throw err.conflicto('La línea ya se envió a cocina: no se puede cambiar su tiempo');
         if (datos.cantidad !== undefined || datos.precio !== undefined)
           throw err.conflicto('La línea ya se envió a cocina: anúlala o añade una nueva');
       }
+      if (datos.tiempo !== undefined)
+        this.db.run('UPDATE lineas_pedido SET tiempo = ? WHERE id = ?', validarTiempo(datos.tiempo), lineaId);
       if (datos.cantidad !== undefined) {
         const cantidad = numero(datos.cantidad, 'cantidad', { min: 0.001 });
         // Aumentar la cantidad es pedir más: tampoco vale si el producto se agotó.
@@ -292,21 +299,45 @@ class ServicioPedidos {
     if (p.pagado > p.total) throw err.conflicto('El total no puede quedar por debajo de lo ya cobrado a cuenta');
   }
 
-  // Marca como enviadas las líneas pendientes y manda una comanda a cada impresora.
-  async enviarCocina(id, ctx) {
-    const { pedido, grupos } = this.db.tx(() => {
+  // Tiempos a enviar según las opciones: { tiempos: [0,1] }, { tiempo: 2 } o
+  // nada (todo lo pendiente, comportamiento de siempre para clientes antiguos).
+  tiemposAEnviar(opciones = {}) {
+    if (opciones.tiempos !== undefined) {
+      if (!Array.isArray(opciones.tiempos) || !opciones.tiempos.length)
+        throw err.peticion('Indica al menos un tiempo que enviar');
+      return [...new Set(opciones.tiempos.map((t) => validarTiempo(t)))].sort((a, b) => a - b);
+    }
+    if (opciones.tiempo !== undefined) return [validarTiempo(opciones.tiempo)];
+    return null; // todos
+  }
+
+  // Marca como enviadas las líneas pendientes (solo las de los tiempos
+  // indicados, si se indican) y manda una comanda a cada impresora,
+  // agrupada por tiempo. Enviar un tiempo es marcharlo: queda registrado
+  // en marchado_en además de enviado_en.
+  async enviarCocina(id, ctx, opciones = {}) {
+    const tiempos = this.tiemposAEnviar(opciones);
+    const marcha = !!opciones.marcha;
+    const { pedido, grupos, enviadasIds } = this.db.tx(() => {
       this.abierto(id);
-      const pend = this.db.all("SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente'", id);
-      if (!pend.length) return { pedido: null, grupos: [] };
+      const pend = tiempos
+        ? this.db.all(
+            `SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente'
+             AND tiempo IN (${tiempos.map(() => '?').join(',')})`, id, ...tiempos)
+        : this.db.all("SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente'", id);
+      if (!pend.length) return { pedido: null, grupos: [], enviadasIds: [] };
+      const ids = pend.map((x) => x.id);
+      const marca = ahora();
       this.db.run(
-        "UPDATE lineas_pedido SET estado = 'enviado', enviado_en = ? WHERE pedido_id = ? AND estado = 'pendiente'",
-        ahora(), id
+        `UPDATE lineas_pedido SET estado = 'enviado', enviado_en = ?, marchado_en = ?
+         WHERE id IN (${ids.map(() => '?').join(',')})`,
+        marca, marca, ...ids
       );
       this.db.run('UPDATE pedidos SET version = version + 1 WHERE id = ?', id);
       const pedido = this.obtener(id);
-      const ids = new Set(pend.map((x) => x.id));
+      const conjunto = new Set(ids);
       const porImpresora = new Map();
-      for (const l of pedido.lineas.filter((x) => ids.has(x.id) && x.impresora_id)) {
+      for (const l of pedido.lineas.filter((x) => conjunto.has(x.id) && x.impresora_id)) {
         if (!porImpresora.has(l.impresora_id)) porImpresora.set(l.impresora_id, []);
         porImpresora.get(l.impresora_id).push(l);
       }
@@ -314,19 +345,35 @@ class ServicioPedidos {
         impresora: this.db.get('SELECT * FROM impresoras WHERE id = ?', impId),
         lineas,
       }));
-      return { pedido, grupos };
+      return { pedido, grupos, enviadasIds: ids };
     });
-    if (!pedido) return { enviadas: 0, comandas: [], pedido: this.obtener(id) };
+    const tiemposEnviados = tiempos || [0, 1, 2, 3];
+    if (!pedido) {
+      const que = tiempos ? tiempos.map((t) => NOMBRES_TIEMPO[t].toLowerCase()).join(' y ') : 'ningún tiempo';
+      return {
+        enviadas: 0, comandas: [], tiempos: tiemposEnviados,
+        mensaje: `No hay nada pendiente de ${marcha ? 'marchar' : 'enviar'} en ${que}`,
+        pedido: this.obtener(id),
+      };
+    }
 
     const comandas = [];
     for (const g of grupos.filter((x) => x.impresora)) {
-      const txt = textoComanda(pedido, g.lineas, g.impresora, g.impresora.ancho_caracteres);
+      const txt = textoComanda(pedido, g.lineas, g.impresora, g.impresora.ancho_caracteres, { marcha });
       const res = await this.impresion.imprimir(g.impresora, txt);
       comandas.push({ impresora: g.impresora.nombre, texto: txt, ...res });
     }
     this.notificar(id);
-    this.eventos.emitir('comanda', { pedido_id: id, mesa_id: pedido.mesa_id });
-    return { enviadas: pedido.lineas.filter((l) => l.enviado_en).length, comandas, pedido: this.obtener(id) };
+    this.eventos.emitir('comanda', { pedido_id: id, mesa_id: pedido.mesa_id, tiempos: tiemposEnviados, marcha });
+    return { enviadas: enviadasIds.length, comandas, tiempos: tiemposEnviados, pedido: this.obtener(id) };
+  }
+
+  // Marchar un tiempo: envía solo sus líneas pendientes e imprime su comanda.
+  // Si no hay nada pendiente de ese tiempo no imprime nada y lo dice claro.
+  async marchar(id, datos, ctx) {
+    const tiempo = validarTiempo(datos?.tiempo);
+    const r = await this.enviarCocina(id, ctx, { tiempo, marcha: true });
+    return { ...r, tiempo, marchadas: r.enviadas };
   }
 
   // Mueve la cuenta a otra mesa. Si la mesa destino tiene cuenta, se juntan.
@@ -477,9 +524,9 @@ class ServicioPedidos {
         this.db.run('UPDATE lineas_pedido SET cantidad = ? WHERE id = ?', l.cantidad - cant, l.id);
         this.db.run(
           `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
-             notas, impresora_id, estado, usuario_id, dispositivo_id, creado_en, enviado_en)
-           SELECT ?, producto_id, nombre, ?, precio_unitario, impuesto_pct, modificadores_json, notas, impresora_id, estado,
-             usuario_id, dispositivo_id, creado_en, enviado_en FROM lineas_pedido WHERE id = ?`,
+             notas, impresora_id, tiempo, estado, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en)
+           SELECT ?, producto_id, nombre, ?, precio_unitario, impuesto_pct, modificadores_json, notas, impresora_id, tiempo, estado,
+             usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en FROM lineas_pedido WHERE id = ?`,
           nuevoId, cant, l.id
         );
       }
@@ -541,8 +588,8 @@ class ServicioPedidos {
       ).id;
       this.db.run(
         `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
-           notas, estado, usuario_id, dispositivo_id)
-         SELECT ?, producto_id, nombre, -cantidad, precio_unitario, impuesto_pct, modificadores_json, notas, 'enviado', ?, ?
+           notas, tiempo, estado, usuario_id, dispositivo_id, enviado_en, marchado_en)
+         SELECT ?, producto_id, nombre, -cantidad, precio_unitario, impuesto_pct, modificadores_json, notas, tiempo, 'enviado', ?, ?, enviado_en, marchado_en
          FROM lineas_pedido WHERE pedido_id = ? AND estado != 'anulado'`,
         nid, ctx.usuario.id, ctx.dispositivo_id, id
       );

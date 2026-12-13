@@ -272,6 +272,17 @@ const MIGRACIONES = [
       ALTER TABLE productos ADD COLUMN disponible INTEGER NOT NULL DEFAULT 1;
     `,
   },
+  {
+    version: 3,
+    nombre: 'marchas y tiempos',
+    // Tiempos: 0 bebidas, 1 primero, 2 segundo, 3 postre. La familia marca el
+    // tiempo por defecto y cada línea guarda el suyo como copia al pedirse.
+    sql: `
+      ALTER TABLE familias ADD COLUMN tiempo_defecto INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE lineas_pedido ADD COLUMN tiempo INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE lineas_pedido ADD COLUMN marchado_en TEXT;
+    `,
+  },
 ];
 
 module.exports = { MIGRACIONES };

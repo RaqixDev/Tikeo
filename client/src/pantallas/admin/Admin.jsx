@@ -6,6 +6,14 @@ import { useDatos, euros, esAdmin } from '../../util';
 import Mantenimiento, { Campo, colorPunto, si } from './Mantenimiento';
 import EditorSala from './EditorSala';
 
+const OPCIONES_TIEMPO = [
+  { valor: 0, texto: 'Bebidas' },
+  { valor: 1, texto: '1º' },
+  { valor: 2, texto: '2º' },
+  { valor: 3, texto: 'Postre' },
+];
+const nombreTiempo = (t) => OPCIONES_TIEMPO.find((o) => o.valor === t)?.texto || '1º';
+
 export default function Admin() {
   const { usuario } = useApp();
   const secciones = [
@@ -109,17 +117,19 @@ function Familias() {
   return (
     <Mantenimiento
       tabla="familias" titulo="Familias" eventos={['catalogo']}
-      nuevo={{ color: '#1c7ed6', orden: 0, activa: 1 }}
+      nuevo={{ color: '#1c7ed6', orden: 0, activa: 1, tiempo_defecto: 1 }}
       columnas={[
         { titulo: '', valor: (f) => colorPunto(f.color) },
         { titulo: 'Nombre', valor: (f) => f.nombre },
         { titulo: 'Impresora', valor: (f) => impresoras.find((i) => i.valor === f.impresora_id)?.texto || '—' },
+        { titulo: 'Tiempo', valor: (f) => nombreTiempo(f.tiempo_defecto ?? 1) },
         { titulo: 'Orden', num: true, valor: (f) => f.orden },
       ]}
       campos={[
         { campo: 'nombre', etiqueta: 'Nombre' },
         { campo: 'color', etiqueta: 'Color', tipo: 'color' },
         { campo: 'impresora_id', etiqueta: 'Imprimir comandas en', tipo: 'select', opciones: impresoras },
+        { campo: 'tiempo_defecto', etiqueta: 'Tiempo por defecto', tipo: 'select', opciones: OPCIONES_TIEMPO, opcional: false, ayuda: 'En qué tiempo entra un producto de esta familia si el camarero no elige otro' },
         { campo: 'orden', etiqueta: 'Orden', tipo: 'numero' },
       ]}
     />

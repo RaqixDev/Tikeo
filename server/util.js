@@ -68,10 +68,20 @@ function bool(v) {
   return v === true || v === 1 || v === '1' || v === 'true' ? 1 : 0;
 }
 
+// Tiempos de una comanda: 0 bebidas/barra inmediata, 1 primero, 2 segundo, 3 postre.
+const NOMBRES_TIEMPO = ['Bebidas', 'Primero', 'Segundo', 'Postre'];
+const ETIQUETAS_TIEMPO = ['Bebidas', '1º', '2º', 'Postre'];
+
+function validarTiempo(v, nombre = 'tiempo') {
+  if (typeof v === 'boolean' || v === undefined || v === null || v === '' || !Number.isInteger(Number(v)) || Number(v) < 0 || Number(v) > 3)
+    throw err.peticion(`El ${nombre} debe ser 0 (bebidas), 1 (primero), 2 (segundo) o 3 (postre)`);
+  return Number(v);
+}
+
 const ahora = () => {
   const d = new Date();
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 };
 
-module.exports = { hashPin, comprobarPin, nuevoToken, ErrorApi, err, entero, numero, texto, bool, ahora };
+module.exports = { hashPin, comprobarPin, nuevoToken, ErrorApi, err, entero, numero, texto, bool, ahora, validarTiempo, NOMBRES_TIEMPO, ETIQUETAS_TIEMPO };

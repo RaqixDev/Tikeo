@@ -3,6 +3,7 @@
 //  - 'windows': impresora instalada en Windows; la imprime Electron (hook `imprimirWindows`).
 //  - 'ninguna': no imprime; el texto sigue disponible para vista previa.
 const net = require('node:net');
+const { ETIQUETAS_TIEMPO } = require('../util');
 
 const euros = (c) => (c / 100).toFixed(2).replace('.', ',');
 
@@ -107,7 +108,10 @@ function agruparLineas(lineas) {
   return [...mapa.values()];
 }
 
-function textoComanda(pedido, lineas, impresora, ancho = 42) {
+// Comanda agrupada por tiempo (bebidas, 1º, 2º, postre), con el tiempo en
+// grande para que cocina sepa qué sale ahora. Con `marcha` el encabezado de
+// cada grupo lo dice expresamente: *** MARCHA 2º ***.
+function textoComanda(pedido, lineas, impresora, ancho = 42, { marcha = false } = {}) {
   const r = [];
   r.push(centro(`*** ${impresora.nombre.toUpperCase()} ***`, ancho));
   r.push('');
@@ -115,11 +119,23 @@ function textoComanda(pedido, lineas, impresora, ancho = 42) {
   r.push(linea(new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }), pedido.usuario_nombre || '', ancho));
   if (pedido.comensales) r.push(`Comensales: ${pedido.comensales}`);
   r.push(sep(ancho, '='));
+  const porTiempo = new Map();
   for (const l of lineas) {
-    r.push(`${cantidadTxt(l.cantidad).padStart(2)} x ${l.nombre}`);
-    for (const m of l.modificadores) r.push(`     > ${m.nombre}`);
-    if (l.notas) r.push(`     ! ${l.notas}`);
+    const t = l.tiempo ?? 1;
+    if (!porTiempo.has(t)) porTiempo.set(t, []);
+    porTiempo.get(t).push(l);
   }
+  const tiempos = [...porTiempo.keys()].sort((a, b) => a - b);
+  tiempos.forEach((t, i) => {
+    if (i > 0) r.push(sep(ancho));
+    const etiqueta = (ETIQUETAS_TIEMPO[t] || String(t)).toUpperCase();
+    r.push(centro(marcha ? `*** MARCHA ${etiqueta} ***` : `*** ${etiqueta} ***`, ancho));
+    for (const l of porTiempo.get(t)) {
+      r.push(`${cantidadTxt(l.cantidad).padStart(2)} x ${l.nombre}`);
+      for (const m of l.modificadores) r.push(`     > ${m.nombre}`);
+      if (l.notas) r.push(`     ! ${l.notas}`);
+    }
+  });
   r.push(sep(ancho, '='));
   return r.join('\n');
 }

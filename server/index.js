@@ -222,7 +222,8 @@ async function crearServidor({
     res.json(pedidos.modificarLinea(entero(req.params.linea, 'linea'), req.body || {}, req.ctx)));
   api.delete('/pedidos/:id/lineas/:linea', (req, res) =>
     res.json(pedidos.eliminarLinea(entero(req.params.linea, 'linea'), req.query.motivo || req.body?.motivo, req.ctx)));
-  api.post('/pedidos/:id/enviar', async (req, res) => res.json(await pedidos.enviarCocina(id(req), req.ctx)));
+  api.post('/pedidos/:id/enviar', async (req, res) => res.json(await pedidos.enviarCocina(id(req), req.ctx, req.body || {})));
+  api.post('/pedidos/:id/marchar', async (req, res) => res.json(await pedidos.marchar(id(req), req.body || {}, req.ctx)));
   api.post('/pedidos/:id/mover', (req, res) => res.json(pedidos.mover(id(req), req.body || {}, req.ctx)));
   api.post('/pedidos/:id/cuenta', async (req, res) => res.json(await pedidos.imprimirCuenta(id(req), req.ctx)));
   api.post('/pedidos/:id/cobrar', async (req, res) => res.json(await pedidos.cobrar(id(req), req.body || {}, req.ctx)));

@@ -335,3 +335,16 @@ select.campo { appearance: auto; }
   .marca span { display: none; }
   .marca { min-width: auto; }
 }
+
+/* Marchas y tiempos */
+.grupo-tiempo-cab { display: flex; justify-content: space-between; align-items: center; padding: 8px 8px 2px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--suave); font-size: 13px; }
+.grupo-tiempo-pend { color: var(--aviso); text-transform: none; letter-spacing: 0; }
+.linea-tiempos { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.linea-tiempos span { color: var(--suave); font-weight: 600; }
+.btn-tiempo { min-height: 44px; padding: 6px 14px; font-weight: 600; }
+.btn-tiempo.activo { background: var(--primario); border-color: var(--primario); color: #fff; }
+.btn-tiempo:disabled { opacity: .45; }
+.ticket-marchas { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; padding: 0 10px 8px; }
+.btn-marcha { min-height: 56px; font-size: 15px; font-weight: 700; background: rgba(245, 159, 0, .18); border-color: var(--aviso); }
+.selector-tiempos { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.selector-tiempos-titulo { font-weight: 700; color: var(--suave); }

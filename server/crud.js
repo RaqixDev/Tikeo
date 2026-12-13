@@ -1,5 +1,5 @@
 // CRUD genérico para las tablas de mantenimiento (catálogo, sala, configuración).
-const { err, entero, numero, texto, bool, hashPin, comprobarPin } = require('./util');
+const { err, entero, numero, texto, bool, hashPin, comprobarPin, validarTiempo } = require('./util');
 const { exigirRol } = require('./services/pedidos');
 
 const T = {
@@ -9,6 +9,7 @@ const T = {
   enteroOpc: (v, n) => entero(v, n, { opcional: true }),
   numero: (v, n) => numero(v, n),
   bool: (v) => bool(v),
+  tiempo: (v, n) => validarTiempo(v, n),
   color: (v, n) => {
     const t = texto(v, n, { opcional: true, max: 9 });
     if (t && !/^#[0-9a-fA-F]{3,8}$/.test(t)) throw err.peticion(`${n} debe ser un color #rrggbb`);
@@ -22,7 +23,7 @@ const T = {
 
 const TABLAS = {
   familias: {
-    campos: { nombre: T.texto, color: T.color, orden: T.entero, impresora_id: T.enteroOpc, activa: T.bool },
+    campos: { nombre: T.texto, color: T.color, orden: T.entero, impresora_id: T.enteroOpc, tiempo_defecto: T.tiempo, activa: T.bool },
     activo: 'activa', orden: 'orden, nombre', rol: 'encargado', evento: 'catalogo',
   },
   productos: {
