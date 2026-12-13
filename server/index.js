@@ -11,6 +11,7 @@ const { Eventos } = require('./eventos');
 const { Impresion } = require('./services/impresion');
 const { ServicioPedidos, exigirRol } = require('./services/pedidos');
 const { ServicioCaja } = require('./services/caja');
+const { ServicioCocina } = require('./services/cocina');
 const { montarCrud } = require('./crud');
 const { comprobarPin, nuevoToken, err, ErrorApi, entero, texto } = require('./util');
 
@@ -39,6 +40,7 @@ async function crearServidor({
   const impresion = new Impresion({ imprimirWindows, alAviso: (m) => { log(m); eventos.emitir('aviso', { mensaje: m }); } });
   const pedidos = new ServicioPedidos(db, impresion, eventos);
   const caja = new ServicioCaja(db, impresion, eventos, pedidos);
+  const cocina = new ServicioCocina(db, eventos, pedidos);
 
   // Freno a intentos de login por PIN: en memoria, por IP + usuario
   // (o solo IP si no se indica usuario). Tras 5 fallos en 10 minutos se
@@ -243,6 +245,14 @@ async function crearServidor({
     res.json(await pedidos.abrirCajon());
   });
 
+  // ---------- Cocina (KDS) ----------
+  // Cualquier usuario autenticado puede ver la pantalla y avanzar estados:
+  // cocinar no requiere ser encargado.
+  api.get('/cocina', (req, res) => res.json(cocina.listar(req.query)));
+  api.post('/cocina/lineas/:id/estado', (req, res) =>
+    res.json(cocina.cambiarEstadoLinea(entero(req.params.id, 'id'), req.body || {}, req.ctx)));
+  api.post('/cocina/tarjeta/estado', (req, res) => res.json(cocina.cambiarEstadoTarjeta(req.body || {}, req.ctx)));
+
   // ---------- Caja ----------
   api.get('/caja', (req, res) => res.json(caja.actual()));
   api.post('/caja/abrir', (req, res) => res.json(caja.abrir(req.body || {}, req.ctx)));
@@ -332,7 +342,7 @@ async function crearServidor({
   eventos.conectar(httpServer, validarToken);
 
   const servidor = {
-    app, db, eventos, pedidos, caja, puerto,
+    app, db, eventos, pedidos, caja, cocina, puerto,
     ips: ipsLocales,
     cerrar: () => new Promise((resolve) => {
       eventos.cerrar();
