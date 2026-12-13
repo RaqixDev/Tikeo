@@ -9,6 +9,7 @@ crearServidor({
   puerto: Number(process.env.TIKEO_PUERTO) || 3001,
   carpetaCliente: path.join(raiz, 'client', 'dist'),
   carpetaBackups: path.join(raiz, 'data', 'backups'),
+  carpetaDatos: path.join(raiz, 'data'),
 }).then((s) => {
   const parar = () => s.cerrar().then(() => process.exit(0));
   process.on('SIGINT', parar);
