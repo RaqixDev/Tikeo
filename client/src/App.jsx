@@ -4,6 +4,7 @@ import { useEvento, esEncargado } from './util';
 import { useUI } from './componentes/ui';
 import Login from './pantallas/Login';
 import Sala from './pantallas/Sala';
+import Cocina from './pantallas/Cocina';
 import Pedido from './pantallas/Pedido';
 import Caja from './pantallas/Caja';
 import Tickets from './pantallas/Tickets';
@@ -63,6 +64,7 @@ export default function App() {
 
   const nav = [
     ['sala', 'Sala', '▦'],
+    ['cocina', 'Cocina', '🍳'],
     ['tickets', 'Tickets', '🧾'],
     ['caja', 'Caja', '€'],
     ...(esEncargado(usuario) ? [['admin', 'Gestión', '⚙']] : []),
@@ -92,6 +94,7 @@ export default function App() {
         </header>
         <main className="contenido">
           {pantalla.nombre === 'sala' && <Sala />}
+          {pantalla.nombre === 'cocina' && <Cocina />}
           {pantalla.nombre === 'pedido' && <Pedido key={pantalla.pedidoId} pedidoId={pantalla.pedidoId} />}
           {pantalla.nombre === 'caja' && <Caja />}
           {pantalla.nombre === 'tickets' && <Tickets />}

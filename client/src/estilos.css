@@ -348,3 +348,73 @@ select.campo { appearance: auto; }
 .btn-marcha { min-height: 56px; font-size: 15px; font-weight: 700; background: rgba(245, 159, 0, .18); border-color: var(--aviso); }
 .selector-tiempos { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .selector-tiempos-titulo { font-weight: 700; color: var(--suave); }
+
+/* ---------- Cocina (KDS) ---------- */
+.kds { overflow: hidden; }
+.kds .pagina-cab { justify-content: space-between; }
+.kds .pagina-cab h1 { margin-right: auto; }
+.kds-vacio { flex: 1; font-size: 22px; font-weight: 600; gap: 10px; }
+.kds-vacio-icono { font-size: 54px; color: var(--ok); }
+.kds-rejilla {
+  flex: 1; min-height: 0; overflow: auto; display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 14px; align-content: start; padding-bottom: 6px;
+}
+.kds-tarjeta {
+  background: var(--panel); border: 2px solid var(--borde); border-radius: 14px;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.kds-tarjeta.aviso { border-color: var(--aviso); }
+.kds-tarjeta.tarde { border-color: var(--peligro); box-shadow: 0 0 0 2px rgba(229, 72, 77, .35); }
+.kds-tarjeta.anulada { border-color: var(--peligro); }
+.kds-tarjeta.estado-listo { border-color: var(--ok); }
+.kds-cab {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  padding: 12px 14px; background: var(--panel-2); border-bottom: 1px solid var(--borde);
+}
+.kds-mesa { font-size: 24px; font-weight: 800; line-height: 1.1; }
+.kds-mesa small { display: block; font-size: 14px; font-weight: 600; color: var(--suave); margin-top: 4px; }
+.kds-minutos {
+  font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap;
+  background: var(--panel-3); border-radius: 10px; padding: 6px 12px;
+}
+.kds-tarjeta.aviso .kds-minutos { background: rgba(245, 159, 0, .25); color: #ffc078; }
+.kds-tarjeta.tarde .kds-minutos { background: rgba(229, 72, 77, .3); color: #ffa8a8; }
+.kds-anulacion {
+  background: rgba(229, 72, 77, .2); color: #ffa8a8; font-weight: 800;
+  padding: 10px 14px; font-size: 17px; text-transform: uppercase; letter-spacing: .03em;
+}
+.kds-lineas { display: flex; flex-direction: column; }
+.kds-linea {
+  display: grid; grid-template-columns: 52px 1fr auto auto; gap: 10px; align-items: center;
+  padding: 14px; border-bottom: 1px solid var(--panel-2); cursor: pointer; min-height: 72px;
+}
+.kds-linea:active { background: var(--panel-2); }
+.kds-linea.ocupada { opacity: .55; pointer-events: none; }
+.kds-cant { font-size: 26px; font-weight: 800; text-align: center; }
+.kds-nombre { font-size: 20px; font-weight: 650; line-height: 1.2; }
+.kds-nombre small { display: block; color: var(--suave); font-size: 15px; font-weight: 500; margin-top: 3px; }
+.kds-nombre .kds-nota { color: #ffc078; font-weight: 700; }
+.kds-nombre .kds-motivo { color: #ffa8a8; font-weight: 700; }
+.kds-estado { font-size: 14px; font-weight: 800; text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
+.kds-linea.estado-pendiente .kds-estado { color: var(--aviso); }
+.kds-linea.estado-en_preparacion { background: rgba(59, 130, 246, .12); }
+.kds-linea.estado-en_preparacion .kds-estado { color: #74c0fc; }
+.kds-linea.estado-listo { background: rgba(34, 165, 90, .14); }
+.kds-linea.estado-listo .kds-estado { color: #8ce99a; }
+.kds-linea.estado-servido { opacity: .55; }
+.kds-linea.estado-servido .kds-estado { color: var(--suave); }
+.kds-linea.estado-anulado {
+  background: rgba(229, 72, 77, .14); cursor: default;
+}
+.kds-linea.estado-anulado .kds-nombre, .kds-linea.estado-anulado .kds-cant {
+  text-decoration: line-through; color: #ffa8a8;
+}
+.kds-linea.estado-anulado .kds-estado { color: #ffa8a8; }
+.kds-retroceder {
+  background: var(--panel-2); border: 1px solid var(--borde); border-radius: 8px;
+  width: 46px; height: 46px; font-size: 20px; color: var(--suave);
+}
+.kds-pie { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px; margin-top: auto; }
+.kds-pie .btn:only-child { grid-column: 1 / -1; }
+.kds-btn-listo { background: rgba(34, 165, 90, .2); border-color: var(--ok); color: #8ce99a; font-weight: 700; }
