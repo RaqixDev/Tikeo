@@ -32,6 +32,7 @@ const err = {
   prohibido: (m = 'No tienes permiso para esta acción') => new ErrorApi(403, m, 'prohibido'),
   noEncontrado: (m = 'No encontrado') => new ErrorApi(404, m, 'no_encontrado'),
   conflicto: (m) => new ErrorApi(409, m, 'conflicto'),
+  demasiadosIntentos: (m) => new ErrorApi(429, m, 'demasiados_intentos'),
 };
 
 // Validación mínima de los campos de entrada

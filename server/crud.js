@@ -28,7 +28,7 @@ const TABLAS = {
   productos: {
     campos: {
       familia_id: T.enteroOpc, nombre: T.texto, nombre_corto: T.textoOpc, precio: T.entero, impuesto_id: T.enteroOpc,
-      color: T.color, codigo_barras: T.textoOpc, impresora_id: T.enteroOpc, precio_libre: T.bool, orden: T.entero, activo: T.bool,
+      color: T.color, codigo_barras: T.textoOpc, impresora_id: T.enteroOpc, precio_libre: T.bool, disponible: T.bool, orden: T.entero, activo: T.bool,
     },
     activo: 'activo', orden: 'orden, nombre', rol: 'encargado', evento: 'catalogo',
     alLeer: (db, filas) => {
