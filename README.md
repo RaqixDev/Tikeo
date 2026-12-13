@@ -18,7 +18,9 @@ La primera versión es la aplicación para el TPV Windows. La base de datos y la
 - **Usuarios** con PIN y tres roles (camarero, encargado, administrador), y un **registro de acciones** sensibles. Tras 5 PIN incorrectos en 10 minutos, el acceso de ese usuario desde ese terminal queda bloqueado 5 minutos.
 - **Impresoras**: térmicas ESC/POS en red (IP:9100, con apertura de cajón) o cualquier impresora instalada en Windows.
 - **Cola de impresión**: comandas, tickets, cuentas, informes X/Z, apertura de cajón y páginas de prueba son trabajos guardados en la base de datos. Si una impresora está sin papel, apagada o ha cambiado de IP, el trabajo no se pierde: el TPV muestra un aviso fijo con la impresora y la mesa afectadas, y se reintenta solo con espera creciente (5 s, 15 s, 30 s, 60 s y después cada 60 s), también tras reiniciar el servidor. Cobrar o enviar a cocina no se bloquea esperando a una impresora muerta. En **Gestión → Cola de impresión** (o tocando el aviso) se ven los trabajos recientes con estado, intentos y último error, se puede reintentar a mano y un encargado puede cancelar. Ojo: si el papel salió pero falló la confirmación, un reintento puede duplicarlo; por eso el panel muestra intentos y error antes de reimprimir. Desde el pedido, «Más acciones → Reimprimir comanda» reencola lo ya enviado a cocina, marcado como *** REIMPRESIÓN ***.
-- **Copia de seguridad** automática diaria (se conservan las últimas 30) y manual.
+- **Copia de seguridad** automática diaria (se conservan las últimas 30) y manual en **Gestión → Copias de seguridad** (solo administrador), donde cada copia se lista con fecha, tamaño y resumen leído sin tocar los datos vivos: negocio, versión de esquema, productos, mesas, usuarios, último ticket y último cierre Z. Una copia corrupta se marca como no válida y no se puede restaurar.
+- **Restauración segura**: restaurar nunca sustituye la base de datos con Tikeo en marcha. Al pedirla se valida la copia, se guarda automáticamente una copia de los datos actuales (`tikeo-antes-de-restaurar-…`) y queda preparada para el próximo arranque; se puede cancelar antes de reiniciar. Al volver a abrir Tikeo se aplica antes de abrir la base de datos, copiando a un temporal y renombrando, y si la copia fallara la validación se descarta y se sigue con los datos actuales.
+- **Estado del sistema** en **Gestión → Estado del sistema**: semáforos de copia de seguridad (reciente o vieja), impresión con errores y caja abierta o cerrada; versión, hora e IP/puerto para comanderos, tamaño de la base de datos, impresoras y terminales recientes. El administrador puede ver los **logs** recientes (fichero rotativo en `logs/`, sin PIN ni tokens) y descargar un **diagnóstico** en JSON sin datos sensibles para soporte.
 
 ## Arquitectura
 
@@ -70,6 +72,7 @@ Están en `%APPDATA%\tikeo\`:
 
 - `tikeo.db`: la base de datos.
 - `backups\`: las copias de seguridad.
+- `logs\`: registro rotativo del servidor (`tikeo.log`).
 - `tikeo.config.json`: el puerto (`3001` por defecto), si se abre a pantalla completa y la carpeta de datos.
 
 Teclas: **F11** activa o desactiva la pantalla completa. **Ctrl+Shift+I** abre las herramientas de desarrollo.
@@ -82,10 +85,10 @@ La primera vez que arranca, Windows pregunta si permite a Tikeo usar la red. Ac�
 electron/        app de escritorio: arranque, ventana, impresión en Windows, copias
 server/          API REST + WebSocket
   db/            esquema, migraciones y datos iniciales
-  services/      lógica de pedidos, caja, cocina e impresión (ESC/POS y cola persistente)
+  services/      lógica de pedidos, caja, cocina, impresión (cola persistente) y sistema (copias/restauración/estado)
   crud.js        mantenimiento genérico de tablas
 client/src/      interfaz táctil (React)
-  pantallas/     Login, Sala, Cocina (KDS), Pedido, Cobro, Caja, Tickets, Impresion, admin/
+  pantallas/     Login, Sala, Cocina (KDS), Pedido, Cobro, Caja, Tickets, Impresion, Sistema, admin/
 docs/API.md      contrato de la API para comanderos
 test/            tests de integración de la API
 ```
