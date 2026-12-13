@@ -153,3 +153,77 @@ test('CRUD de catálogo con permisos', async () => {
   const inc = (await api('GET', '/catalogo?desde=2000-01-01')).datos;
   assert.ok(inc.productos.some((x) => x.id === p.datos.id && x.activo === 0));
 });
+
+test('producto agotado (86): no se puede pedir hasta reactivarlo', async () => {
+  const creado = await api('POST', '/productos', { nombre: 'Lubina del día', precio: 2400, disponible: 0 });
+  assert.equal(creado.estado, 201);
+  assert.equal(creado.datos.disponible, 0);
+  const producto = creado.datos;
+
+  // sigue en el catálogo, marcado como no disponible, para que el TPV lo pinte agotado
+  const cat = (await api('GET', '/catalogo')).datos;
+  assert.equal(cat.productos.find((p) => p.id === producto.id)?.disponible, 0);
+
+  // un camarero no puede cambiar la disponibilidad; hace falta encargado
+  assert.equal((await api('PUT', `/productos/${producto.id}`, { disponible: 1 }, tokenCamarero)).estado, 403);
+
+  const p = (await api('POST', '/pedidos', { nombre: 'Para llevar - prueba 86' }, tokenCamarero)).datos;
+  let r = await api('POST', `/pedidos/${p.id}/lineas`, { lineas: [{ producto_id: producto.id }] }, tokenCamarero);
+  assert.equal(r.estado, 409);
+  assert.match(r.datos.error, /agotado/i);
+
+  // al reactivarlo ya se puede pedir
+  r = await api('PUT', `/productos/${producto.id}`, { disponible: 1 });
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.disponible, 1);
+  r = await api('POST', `/pedidos/${p.id}/lineas`, { lineas: [{ producto_id: producto.id }] }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.total, 2400);
+  const linea = r.datos.lineas[0];
+
+  // si se agota después, tampoco se puede aumentar la cantidad de la línea
+  await api('PUT', `/productos/${producto.id}`, { disponible: 0 });
+  r = await api('PATCH', `/pedidos/${p.id}/lineas/${linea.id}`, { cantidad: 2 }, tokenCamarero);
+  assert.equal(r.estado, 409);
+  assert.match(r.datos.error, /agotado/i);
+
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test 86' });
+  await api('DELETE', `/productos/${producto.id}`);
+});
+
+test('login: bloqueo tras 5 PIN incorrectos', async () => {
+  const usuarios = (await api('GET', '/auth/usuarios', null, null)).datos;
+  const carlos = usuarios.find((u) => u.nombre === 'Carlos');
+  for (let i = 0; i < 4; i++)
+    assert.equal((await api('POST', '/auth/login', { pin: '9999', usuario_id: carlos.id }, null)).estado, 401);
+  const quinto = await api('POST', '/auth/login', { pin: '9999', usuario_id: carlos.id }, null);
+  assert.equal(quinto.estado, 429);
+  assert.equal(quinto.datos.codigo, 'demasiados_intentos');
+  // ni siquiera con el PIN correcto se entra mientras dura el bloqueo
+  assert.equal((await api('POST', '/auth/login', { pin: '2222', usuario_id: carlos.id }, null)).estado, 429);
+});
+
+test('login: el bloqueo caduca y un acierto limpia el contador', async () => {
+  let ahoraFalsa = 1_000_000;
+  const srv2 = await crearServidor({
+    ficheroDb: ':memory:', puerto: 0, host: '127.0.0.1', log: () => {},
+    limiteLogin: { maxIntentos: 2, ventanaMs: 10 * 60 * 1000, bloqueoMs: 5 * 60 * 1000, ahora: () => ahoraFalsa },
+  });
+  const login = async (pin) => {
+    const r = await fetch(`http://127.0.0.1:${srv2.puerto}/api/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }),
+    });
+    return r.status;
+  };
+  try {
+    assert.equal(await login('9999'), 401);
+    assert.equal(await login('1234'), 200); // acierto: limpia el contador
+    assert.equal(await login('9999'), 401); // un fallo suelto no bloquea
+    assert.equal(await login('9999'), 429); // segundo fallo seguido: bloqueo
+    assert.equal(await login('1234'), 429);
+    ahoraFalsa += 5 * 60 * 1000 + 1; // pasa el bloqueo sin esperar de verdad
+    assert.equal(await login('1234'), 200);
+  } finally {
+    await srv2.cerrar();
+  }
+});
