@@ -6,7 +6,16 @@ import { euros, cantidad, useDatos, duracion, aCentimos, esEncargado, useEvento 
 import Cobro, { asegurarCaja } from './Cobro';
 import { SelectorMesa } from './Sala';
 
-const NOTAS_RAPIDAS = ['Para compartir', 'Primero', 'Segundo', 'Sin sal', 'Poco hecho', 'Muy hecho', 'Alergia', 'Para llevar', 'Templado', 'Rápido'];
+const NOTAS_RAPIDAS = ['Para compartir', 'Sin sal', 'Poco hecho', 'Muy hecho', 'Alergia', 'Para llevar', 'Templado', 'Rápido'];
+
+// Tiempos de la comanda: 0 bebidas, 1 primero, 2 segundo, 3 postre.
+export const TIEMPOS = [
+  { valor: 0, etiqueta: 'Bebidas', corto: 'Bebidas' },
+  { valor: 1, etiqueta: '1º', corto: '1º' },
+  { valor: 2, etiqueta: '2º', corto: '2º' },
+  { valor: 3, etiqueta: 'Postre', corto: 'Postre' },
+];
+const etiquetaTiempo = (t) => TIEMPOS.find((x) => x.valor === t)?.etiqueta || `${t}`;
 
 export default function Pedido({ pedidoId }) {
   const { catalogo, config, ir, usuario, recargarCatalogo } = useApp();
@@ -18,6 +27,7 @@ export default function Pedido({ pedidoId }) {
   const [modal, setModal] = useState(null);
   const [multiplicador, setMultiplicador] = useState(1);
   const [modoAgotado, setModoAgotado] = useState(false); // modo 86: tocar un producto lo marca/desmarca agotado
+  const [tiempoSel, setTiempoSel] = useState(null); // null = automático: el tiempo por defecto de la familia
   const ocupado = useRef(false);
   const listaRef = useRef();
 
@@ -50,6 +60,8 @@ export default function Pedido({ pedidoId }) {
   const lineaSel = pedido.lineas.find((l) => l.id === seleccion);
   const pendientes = pedido.lineas.filter((l) => l.estado === 'pendiente');
   const activas = pedido.lineas.filter((l) => l.estado !== 'anulado');
+  const pendientesPorTiempo = TIEMPOS.map((t) => pendientes.filter((l) => (l.tiempo ?? 1) === t.valor).length);
+  const pendientesIniciales = pendientesPorTiempo[0] + pendientesPorTiempo[1];
 
   const ejecutar = async (fn, { exito } = {}) => {
     if (ocupado.current) return;
@@ -70,14 +82,19 @@ export default function Pedido({ pedidoId }) {
   const anadir = async (producto, mods = [], notas, precio) => {
     const cant = multiplicador;
     setMultiplicador(1);
-    // Si ya hay una línea pendiente idéntica, se suma cantidad
+    // Tiempo elegido a mano, o el de la familia del producto si está en automático.
+    // En automático no se manda `tiempo`: lo hereda el servidor de la familia.
+    const tiempoEfectivo = tiempoSel ?? familias.find((f) => f.id === producto.familia_id)?.tiempo_defecto ?? 1;
+    // Si ya hay una línea pendiente idéntica en el mismo tiempo, se suma cantidad
     const igual = !mods.length && !notas && !producto.precio_libre &&
-      pedido.lineas.find((l) => l.estado === 'pendiente' && l.producto_id === producto.id && !l.modificadores.length && !l.notas);
+      pedido.lineas.find((l) => l.estado === 'pendiente' && l.producto_id === producto.id && l.tiempo === tiempoEfectivo && !l.modificadores.length && !l.notas);
     const r = await ejecutar(() => igual
       ? patch(`/pedidos/${pedido.id}/lineas/${igual.id}`, { cantidad: igual.cantidad + cant })
-      : post(`/pedidos/${pedido.id}/lineas`, { lineas: [{ producto_id: producto.id, cantidad: cant, modificadores: mods.map((m) => m.id), notas, precio }] }));
+      : post(`/pedidos/${pedido.id}/lineas`, {
+          lineas: [{ producto_id: producto.id, cantidad: cant, modificadores: mods.map((m) => m.id), notas, precio, ...(tiempoSel !== null ? { tiempo: tiempoSel } : {}) }],
+        }));
     if (r) {
-      setSeleccion(igual ? igual.id : r.lineas[r.lineas.length - 1]?.id);
+      setSeleccion(igual ? igual.id : Math.max(...r.lineas.map((l) => l.id)));
       setTimeout(() => listaRef.current?.scrollTo({ top: 1e6, behavior: 'smooth' }), 30);
     }
   };
@@ -107,7 +124,7 @@ export default function Pedido({ pedidoId }) {
     if (l.estado !== 'pendiente') {
       // Línea ya enviada: "+" añade otra igual; "−" requiere anular
       if (delta > 0) return ejecutar(() => post(`/pedidos/${pedido.id}/lineas`, {
-        lineas: [{ producto_id: l.producto_id, cantidad: 1, modificadores: l.modificadores.map((m) => m.id), notas: l.notas }],
+        lineas: [{ producto_id: l.producto_id, cantidad: 1, modificadores: l.modificadores.map((m) => m.id), notas: l.notas, tiempo: l.tiempo }],
       }));
       return eliminarLinea(l);
     }
@@ -139,15 +156,31 @@ export default function Pedido({ pedidoId }) {
     ejecutar(() => patch(`/pedidos/${pedido.id}/lineas/${l.id}`, { precio: aCentimos(v) }));
   };
 
-  const enviar = async () => {
-    const r = await ejecutar(() => post(`/pedidos/${pedido.id}/enviar`));
+  // Sin opciones envía todo lo pendiente. Con { tiempos: [0,1] } solo esos tiempos.
+  const enviar = async (opciones = {}, etiqueta = 'Pedido enviado') => {
+    const r = await ejecutar(() => post(`/pedidos/${pedido.id}/enviar`, opciones));
     if (!r) return null;
     setPedido(r.pedido);
     const errores = r.comandas.filter((c) => c.error);
     if (errores.length) ui.aviso(errores.map((c) => c.error).join(' · '), 'error', 6000);
+    else if (!r.enviadas) ui.aviso(r.mensaje || 'No hay nada pendiente de enviar');
     else {
       const impresas = r.comandas.filter((c) => c.impreso).map((c) => c.impresora);
-      ui.aviso(impresas.length ? `Comanda impresa en ${impresas.join(', ')}` : 'Pedido enviado (sin impresoras de cocina configuradas)', 'ok');
+      ui.aviso(impresas.length ? `${etiqueta}: comanda impresa en ${impresas.join(', ')}` : `${etiqueta} (sin impresoras de cocina configuradas)`, 'ok');
+    }
+    return r;
+  };
+
+  const marchar = async (tiempo) => {
+    const r = await ejecutar(() => post(`/pedidos/${pedido.id}/marchar`, { tiempo }));
+    if (!r) return null;
+    setPedido(r.pedido);
+    const errores = r.comandas.filter((c) => c.error);
+    if (errores.length) ui.aviso(errores.map((c) => c.error).join(' · '), 'error', 6000);
+    else if (!r.marchadas) ui.aviso(r.mensaje || `No hay nada pendiente de marchar en ${etiquetaTiempo(tiempo)}`);
+    else {
+      const impresas = r.comandas.filter((c) => c.impreso).map((c) => c.impresora);
+      ui.aviso(impresas.length ? `Marchado ${etiquetaTiempo(tiempo)}: comanda impresa en ${impresas.join(', ')}` : `Marchado ${etiquetaTiempo(tiempo)} (sin impresoras de cocina configuradas)`, 'ok');
     }
     return r;
   };
@@ -225,7 +258,7 @@ export default function Pedido({ pedidoId }) {
     if (!nombre) return;
     const v = await ui.pedirNumero({ titulo: nombre, mensaje: 'Precio (IVA incluido)', decimales: true, sufijo: '€' });
     if (!v) return;
-    ejecutar(() => post(`/pedidos/${pedido.id}/lineas`, { lineas: [{ nombre, precio: aCentimos(v), cantidad: multiplicador, impuesto_pct: 10 }] }));
+    ejecutar(() => post(`/pedidos/${pedido.id}/lineas`, { lineas: [{ nombre, precio: aCentimos(v), cantidad: multiplicador, impuesto_pct: 10, tiempo: tiempoSel ?? 1 }] }));
     setMultiplicador(1);
   };
 
@@ -245,7 +278,17 @@ export default function Pedido({ pedidoId }) {
 
         <div className="ticket-lineas" ref={listaRef}>
           {pedido.lineas.length === 0 && <div className="vacio">Toca un producto para añadirlo</div>}
-          {pedido.lineas.map((l) => (
+          {TIEMPOS.map((t) => {
+            const delTiempo = pedido.lineas.filter((l) => (l.tiempo ?? 1) === t.valor);
+            if (!delTiempo.length) return null;
+            const pend = delTiempo.filter((l) => l.estado === 'pendiente').length;
+            return (
+              <div key={t.valor} className="grupo-tiempo">
+                <div className="grupo-tiempo-cab">
+                  <span>{t.etiqueta}</span>
+                  {pend > 0 && <span className="grupo-tiempo-pend">{pend} sin enviar</span>}
+                </div>
+                {delTiempo.map((l) => (
             <div key={l.id} className={`linea linea-${l.estado} ${seleccion === l.id ? 'sel' : ''}`} onClick={() => setSeleccion(seleccion === l.id ? null : l.id)}>
               <span className="linea-cant">{cantidad(l.cantidad)}</span>
               <span className="linea-nombre">
@@ -257,7 +300,10 @@ export default function Pedido({ pedidoId }) {
               <span className="linea-importe">{euros(Math.round(l.precio_unitario * l.cantidad))}</span>
               <span className="linea-estado" title={l.estado}>{l.estado === 'enviado' ? '✓' : l.estado === 'pendiente' ? '•' : ''}</span>
             </div>
-          ))}
+                ))}
+              </div>
+            );
+          })}
         </div>
 
         {lineaSel && lineaSel.estado !== 'anulado' && (
@@ -267,6 +313,17 @@ export default function Pedido({ pedidoId }) {
             <button className="btn" onClick={() => notaLinea(lineaSel)}>✎ Nota</button>
             {esEncargado(usuario) && lineaSel.estado === 'pendiente' && <button className="btn" onClick={() => precioLinea(lineaSel)}>€ Precio</button>}
             <button className="btn btn-peligro" onClick={() => eliminarLinea(lineaSel)}>{lineaSel.estado === 'pendiente' ? '🗑 Quitar' : 'Anular'}</button>
+            {lineaSel.estado === 'pendiente' && (
+              <div className="linea-tiempos">
+                <span>Tiempo:</span>
+                {TIEMPOS.map((t) => (
+                  <button key={t.valor} className={`btn btn-tiempo ${(lineaSel.tiempo ?? 1) === t.valor ? 'activo' : ''}`}
+                    onClick={() => ejecutar(() => patch(`/pedidos/${pedido.id}/lineas/${lineaSel.id}`, { tiempo: t.valor }))}>
+                    {t.corto}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -279,9 +336,24 @@ export default function Pedido({ pedidoId }) {
           <div className="total"><span>{pedido.pagado > 0 ? 'Pendiente' : 'Total'}</span><span>{euros(pedido.pendiente)}</span></div>
         </div>
 
+        {(pendientesIniciales > 0 || pendientesPorTiempo[2] > 0 || pendientesPorTiempo[3] > 0) && (
+          <div className="ticket-marchas">
+            {pendientesIniciales > 0 && (
+              <button className="btn btn-marcha" onClick={() => enviar({ tiempos: [0, 1] }, 'Bebidas y 1º enviados')}>
+                🍳 Enviar bebidas y 1º ({pendientesIniciales})
+              </button>
+            )}
+            {pendientesPorTiempo[2] > 0 && (
+              <button className="btn btn-marcha" onClick={() => marchar(2)}>🔥 Marchar 2º ({pendientesPorTiempo[2]})</button>
+            )}
+            {pendientesPorTiempo[3] > 0 && (
+              <button className="btn btn-marcha" onClick={() => marchar(3)}>🍰 Marchar postre ({pendientesPorTiempo[3]})</button>
+            )}
+          </div>
+        )}
         <div className="ticket-acciones">
-          <button className="btn btn-accion" disabled={!pendientes.length} onClick={enviar}>
-            🍳 Enviar{pendientes.length ? ` (${pendientes.length})` : ''}
+          <button className="btn btn-accion" disabled={!pendientes.length} onClick={() => enviar()}>
+            🍳 Enviar todo{pendientes.length ? ` (${pendientes.length})` : ''}
           </button>
           <button className="btn btn-accion" onClick={cuenta}>🧾 Cuenta</button>
           <button className="btn btn-accion" onClick={() => setModal({ tipo: 'mas' })}>⋯ Más</button>
@@ -311,6 +383,18 @@ export default function Pedido({ pedidoId }) {
               style={{ '--color': f.color }} onClick={() => { setFamiliaId(f.id); setBusqueda(''); }}>
               {f.nombre}
             </button>
+          ))}
+        </div>
+        <div className="selector-tiempos" aria-label="Tiempo en el que se añade el producto">
+          <span className="selector-tiempos-titulo">Tiempo:</span>
+          <button className={`btn btn-tiempo ${tiempoSel === null ? 'activo' : ''}`} disabled={modoAgotado}
+            title="Cada producto entra en el tiempo por defecto de su familia"
+            onClick={() => setTiempoSel(null)}>
+            Auto{familia ? ` (${etiquetaTiempo(familia.tiempo_defecto ?? 1)})` : ''}
+          </button>
+          {TIEMPOS.map((t) => (
+            <button key={t.valor} className={`btn btn-tiempo ${tiempoSel === t.valor ? 'activo' : ''}`} disabled={modoAgotado}
+              onClick={() => setTiempoSel(t.valor)}>{t.etiqueta}</button>
           ))}
         </div>
         {modoAgotado && <div className="aviso-agotado">Modo 86: toca un producto para marcarlo agotado o volver a ponerlo disponible. Pulsa 86 otra vez para salir.</div>}
