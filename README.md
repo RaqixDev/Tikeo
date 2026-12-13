@@ -17,6 +17,7 @@ La primera versión es la aplicación para el TPV Windows. La base de datos y la
 - **Caja**: apertura con fondo, entradas y salidas de efectivo, informe X y cierre Z con arqueo. El informe desglosa las ventas por forma de pago, familia, IVA, camarero y producto.
 - **Usuarios** con PIN y tres roles (camarero, encargado, administrador), y un **registro de acciones** sensibles. Tras 5 PIN incorrectos en 10 minutos, el acceso de ese usuario desde ese terminal queda bloqueado 5 minutos.
 - **Impresoras**: térmicas ESC/POS en red (IP:9100, con apertura de cajón) o cualquier impresora instalada en Windows.
+- **Cola de impresión**: comandas, tickets, cuentas, informes X/Z, apertura de cajón y páginas de prueba son trabajos guardados en la base de datos. Si una impresora está sin papel, apagada o ha cambiado de IP, el trabajo no se pierde: el TPV muestra un aviso fijo con la impresora y la mesa afectadas, y se reintenta solo con espera creciente (5 s, 15 s, 30 s, 60 s y después cada 60 s), también tras reiniciar el servidor. Cobrar o enviar a cocina no se bloquea esperando a una impresora muerta. En **Gestión → Cola de impresión** (o tocando el aviso) se ven los trabajos recientes con estado, intentos y último error, se puede reintentar a mano y un encargado puede cancelar. Ojo: si el papel salió pero falló la confirmación, un reintento puede duplicarlo; por eso el panel muestra intentos y error antes de reimprimir. Desde el pedido, «Más acciones → Reimprimir comanda» reencola lo ya enviado a cocina, marcado como *** REIMPRESIÓN ***.
 - **Copia de seguridad** automática diaria (se conservan las últimas 30) y manual.
 
 ## Arquitectura
@@ -81,10 +82,10 @@ La primera vez que arranca, Windows pregunta si permite a Tikeo usar la red. Ac�
 electron/        app de escritorio: arranque, ventana, impresión en Windows, copias
 server/          API REST + WebSocket
   db/            esquema, migraciones y datos iniciales
-  services/      lógica de pedidos, caja e impresión (ESC/POS)
+  services/      lógica de pedidos, caja, cocina e impresión (ESC/POS y cola persistente)
   crud.js        mantenimiento genérico de tablas
 client/src/      interfaz táctil (React)
-  pantallas/     Login, Sala, Cocina (KDS), Pedido, Cobro, Caja, Tickets, admin/
+  pantallas/     Login, Sala, Cocina (KDS), Pedido, Cobro, Caja, Tickets, Impresion, admin/
 docs/API.md      contrato de la API para comanderos
 test/            tests de integración de la API
 ```
