@@ -130,7 +130,7 @@ El pedido completo:
   "lineas": [{ "id", "producto_id", "nombre", "cantidad", "precio_unitario", "impuesto_pct",
                "modificadores": [{ "id", "nombre", "precio" }], "notas",
                "tiempo": 0, "estado": "pendiente|enviado|anulado", "usuario_nombre",
-               "creado_en", "enviado_en", "marchado_en" }],
+               "creado_en", "enviado_en", "marchado_en", "estado_cocina", "preparando_en", "listo_en", "servido_en" }],
   "pagos": [{ "metodo_nombre", "metodo_tipo", "importe", "entregado", "cambio" }] }
 ```
 
@@ -158,6 +158,34 @@ Sin parámetros, `/enviar` sigue enviando todo lo pendiente, como antes. La resp
 `{ enviadas, comandas, tiempos, pedido }` (`marchar` añade `tiempo` y `marchadas`); si no hay nada
 pendiente de ese tiempo, `enviadas`/`marchadas` es 0, `comandas` va vacío y `mensaje` lo explica.
 El evento WebSocket `comanda` incluye `tiempos` y `marcha`.
+
+### Cocina (KDS)
+
+Pantalla de cocina/barra: convive con la comanda impresa, no la sustituye.
+Cualquier usuario autenticado puede verla y avanzar estados; no hace falta encargado.
+
+```http
+GET  /api/cocina                          → { generado_en, estaciones, comandas }
+GET  /api/cocina?impresora_id=3           → solo esa estación (cocina, barra…)
+POST /api/cocina/lineas/:id/estado        { estado_cocina: "en_preparacion" }
+POST /api/cocina/tarjeta/estado           { pedido_id, tiempo, impresora_id, estado_cocina: "listo" | "servido" }
+```
+
+`comandas` son tarjetas agrupadas por **pedido + tiempo + estación** (`impresora_id`, `null` =
+sin estación), ordenadas por antigüedad: `{ id, pedido_id, mesa_id, mesa_nombre, nombre, comensales,
+usuario_nombre, tiempo, tiempo_nombre, tiempo_etiqueta, impresora_id, impresora_nombre,
+enviado_en, marchado_en, minutos, estado_cocina, anulada, lineas: [{ id, nombre, cantidad,
+modificadores, notas, tiempo, estado, estado_cocina, anulada, anulado_motivo, enviado_en,
+marchado_en, preparando_en, listo_en, servido_en }] }`. `estaciones` son las impresoras de
+comandas activas (las que no son de tickets), para el selector de pantalla.
+
+Solo aparecen líneas ya enviadas a cocina y aún no servidas. El estado de preparación avanza
+`pendiente` → `en_preparacion` → `listo` → `servido`, con sus marcas de tiempo; por línea se
+puede retroceder un paso si cocina se equivoca, pero saltar pasos responde **409** (para eso está
+el botón de tarjeta, que marca todo listo o servido de golpe) y un estado desconocido **400**.
+Al servirse todo, la tarjeta desaparece. Una línea anulada después de enviarla —o una cuenta
+anulada con líneas enviadas— se sigue viendo como aviso, con `anulada: true` y su motivo, durante
+2 horas. Cada cambio emite el evento WebSocket `cocina` y queda en auditoría.
 
 ### Cobro
 
@@ -203,6 +231,7 @@ Cada mensaje tiene la forma `{ "tipo": "...", "datos": {...}, "ts": 176538960000
 | `catalogo` | `{ tabla, id }` | Sincronizar el catálogo |
 | `caja` | `{ turno_id }` | Recargar el estado de la caja |
 | `comanda` | `{ pedido_id, mesa_id, tiempos, marcha }` | Se ha enviado/marchado una comanda a cocina |
+| `cocina` | `{ pedido_id, linea_id?, estado_cocina?, anulada? }` | Recargar `GET /api/cocina` (KDS) |
 | `config`, `usuarios` | | Recargar si hace falta |
 | `aviso` | `{ mensaje }` | Mostrarlo (p. ej. una impresora no responde) |
 
