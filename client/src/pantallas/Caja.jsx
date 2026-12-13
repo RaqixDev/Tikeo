@@ -38,7 +38,7 @@ export default function Caja() {
   const cajon = async () => {
     try {
       const r = await post('/cajon');
-      ui.aviso(r.impreso ? 'Cajón abierto' : 'No hay impresora de tickets con cajón configurada', r.impreso ? 'ok' : 'error');
+      ui.aviso(r.impreso ? 'Cajón abierto' : r.error ? `${r.error}. La apertura queda en la cola de impresión.` : 'No hay impresora de tickets con cajón configurada', r.impreso ? 'ok' : 'error', 6000);
     } catch (e) { ui.error(e); }
   };
 
@@ -200,7 +200,7 @@ function Historial() {
       {detalle && (
         <Modal titulo={`Turno ${detalle.turno.id}`} onCerrar={() => setDetalle(null)} ancho={1000}
           pie={<>
-            <button className="btn" onClick={() => post(`/caja/turnos/${detalle.turno.id}/imprimir`).then((r) => ui.aviso(r.impreso ? 'Impreso' : 'Sin impresora configurada', r.impreso ? 'ok' : 'error')).catch(ui.error)}>🖨 Imprimir</button>
+            <button className="btn" onClick={() => post(`/caja/turnos/${detalle.turno.id}/imprimir`).then((r) => ui.aviso(r.impreso ? 'Impreso' : r.error ? `${r.error}. Queda en la cola de impresión.` : 'Sin impresora configurada', r.impreso ? 'ok' : 'error', 6000)).catch(ui.error)}>🖨 Imprimir</button>
             <button className="btn btn-primario" onClick={() => setDetalle(null)}>Cerrar</button>
           </>}>
           <Informe inf={detalle.informe} />

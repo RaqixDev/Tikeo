@@ -162,7 +162,7 @@ export default function Pedido({ pedidoId }) {
     if (!r) return null;
     setPedido(r.pedido);
     const errores = r.comandas.filter((c) => c.error);
-    if (errores.length) ui.aviso(errores.map((c) => c.error).join(' · '), 'error', 6000);
+    if (errores.length) ui.aviso(`${errores.map((c) => c.error).join(' · ')}. Queda en la cola de impresión y se reintentará solo.`, 'error', 6000);
     else if (!r.enviadas) ui.aviso(r.mensaje || 'No hay nada pendiente de enviar');
     else {
       const impresas = r.comandas.filter((c) => c.impreso).map((c) => c.impresora);
@@ -176,7 +176,7 @@ export default function Pedido({ pedidoId }) {
     if (!r) return null;
     setPedido(r.pedido);
     const errores = r.comandas.filter((c) => c.error);
-    if (errores.length) ui.aviso(errores.map((c) => c.error).join(' · '), 'error', 6000);
+    if (errores.length) ui.aviso(`${errores.map((c) => c.error).join(' · ')}. Queda en la cola de impresión y se reintentará solo.`, 'error', 6000);
     else if (!r.marchadas) ui.aviso(r.mensaje || `No hay nada pendiente de marchar en ${etiquetaTiempo(tiempo)}`);
     else {
       const impresas = r.comandas.filter((c) => c.impreso).map((c) => c.impresora);
@@ -200,7 +200,21 @@ export default function Pedido({ pedidoId }) {
     if (!r) return;
     setPedido(r.pedido);
     if (r.impreso) ui.aviso('Cuenta impresa', 'ok');
-    else ui.verTicket(r.texto, r.error ? 'Cuenta (error de impresora)' : 'Cuenta (sin impresora configurada)');
+    else if (r.error) ui.aviso(`${r.error}. La cuenta queda en la cola de impresión.`, 'error', 6000);
+    else ui.verTicket(r.texto, 'Cuenta (sin impresora configurada)');
+  };
+
+  const reimprimirComanda = async () => {
+    const r = await ejecutar(() => post(`/pedidos/${pedido.id}/reimprimir-comanda`, {}));
+    if (!r) return;
+    if (!r.reimpresas) return ui.aviso(r.mensaje || 'Todavía no se ha enviado nada a cocina');
+    const errores = r.comandas.filter((c) => c.error);
+    if (errores.length)
+      ui.aviso(`${errores.map((c) => c.error).join(' · ')}. La reimpresión queda en la cola de impresión.`, 'error', 6000);
+    else {
+      const impresas = r.comandas.filter((c) => c.impreso).map((c) => c.impresora);
+      ui.aviso(impresas.length ? `Comanda reimpresa en ${impresas.join(', ')}` : 'Comanda encolada para reimprimir', 'ok');
+    }
   };
 
   const cobrar = async () => {
@@ -451,6 +465,8 @@ export default function Pedido({ pedidoId }) {
               onAceptar: (lineas, total) => setModal({ tipo: 'cobro', lineas, total }),
             })}>✂ Dividir cuenta</button>
             <button className="btn btn-grande" onClick={mover}>⇄ Mover / juntar mesa</button>
+            <button className="btn btn-grande" disabled={!pedido.lineas.some((l) => l.estado === 'enviado')}
+              onClick={() => { setModal(null); reimprimirComanda(); }}>🖨 Reimprimir comanda</button>
             <button className="btn btn-grande" onClick={() => setModal({
               tipo: 'seleccionar', titulo: 'Traspasar productos: elige cuáles', boton: 'Elegir mesa destino', soloEnteras: true,
               onAceptar: (lineas) => setModal({ tipo: 'mover', lineas: lineas.map((l) => l.id) }),

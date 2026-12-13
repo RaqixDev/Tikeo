@@ -31,7 +31,7 @@ export default function Tickets() {
   const reimprimir = async () => {
     try {
       const r = await post(`/pedidos/${detalle.pedido.id}/reimprimir`);
-      ui.aviso(r.impreso ? 'Ticket enviado a la impresora' : r.error || 'No hay impresora de tickets configurada', r.impreso ? 'ok' : 'error');
+      ui.aviso(r.impreso ? 'Ticket impreso' : r.error ? `${r.error}. Queda en la cola de impresión.` : 'No hay impresora de tickets configurada', r.impreso ? 'ok' : 'error', 6000);
     } catch (e) { ui.error(e); }
   };
 

@@ -86,6 +86,7 @@ export default function Cobro({ pedido, lineas, totalParcial, onCerrar, onCobrad
     try {
       const r = await post(`/pedidos/${resultado.pedido.id}/reimprimir`);
       if (r.impreso) ui.aviso('Ticket enviado a la impresora', 'ok');
+      else if (r.error) ui.aviso(`${r.error}. El ticket queda en la cola de impresión.`, 'error', 6000);
       else ui.verTicket(r.texto, 'Ticket (sin impresora configurada)');
     } catch (e) { ui.error(e); }
   };
