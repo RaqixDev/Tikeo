@@ -227,3 +227,162 @@ test('login: el bloqueo caduca y un acierto limpia el contador', async () => {
     await srv2.cerrar();
   }
 });
+
+test('marchas y tiempos: heredar, enviar por tiempos y marchar', async () => {
+  const cat = (await api('GET', '/catalogo')).datos;
+  // La carta de demostración ya trae el tiempo por defecto de cada familia
+  const tiempoFam = (nombre) => cat.familias.find((f) => f.nombre === nombre)?.tiempo_defecto;
+  assert.equal(tiempoFam('Bebidas'), 0);
+  assert.equal(tiempoFam('Entrantes'), 1);
+  assert.equal(tiempoFam('Principales'), 2);
+  assert.equal(tiempoFam('Postres'), 3);
+
+  const prod = (nombre) => cat.productos.find((p) => p.nombre === nombre);
+  const mesa = (await api('GET', '/sala')).datos.zonas[0].mesas[4];
+  const pendientesEnSala = async () =>
+    (await api('GET', '/sala')).datos.zonas[0].mesas.find((m) => m.id === mesa.id).pendientes;
+  const p = (await api('POST', '/pedidos', { mesa_id: mesa.id, comensales: 2 }, tokenCamarero)).datos;
+  let r = await api('POST', `/pedidos/${p.id}/lineas`, {
+    lineas: [
+      { producto_id: prod('Cerveza caña').id, cantidad: 2 },
+      { producto_id: prod('Patatas bravas').id },
+      { producto_id: prod('Lubina a la plancha').id },
+      { producto_id: prod('Tarta de queso').id },
+    ],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  const porNombre = (pedido, nombre) => pedido.lineas.find((l) => l.nombre === nombre);
+  assert.equal(porNombre(r.datos, 'Cerveza caña').tiempo, 0);
+  assert.equal(porNombre(r.datos, 'Patatas bravas').tiempo, 1);
+  assert.equal(porNombre(r.datos, 'Lubina a la plancha').tiempo, 2);
+  assert.equal(porNombre(r.datos, 'Tarta de queso').tiempo, 3);
+
+  // Enviar solo bebidas y primeros: segundos y postre quedan pendientes
+  r = await api('POST', `/pedidos/${p.id}/enviar`, { tiempos: [0, 1] }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.enviadas, 2);
+  assert.equal(porNombre(r.datos.pedido, 'Cerveza caña').estado, 'enviado');
+  assert.ok(porNombre(r.datos.pedido, 'Cerveza caña').marchado_en);
+  assert.equal(porNombre(r.datos.pedido, 'Lubina a la plancha').estado, 'pendiente');
+  assert.equal(porNombre(r.datos.pedido, 'Tarta de queso').estado, 'pendiente');
+  const textos = r.datos.comandas.map((c) => c.texto).join('\n');
+  assert.match(textos, /\*\*\* BEBIDAS \*\*\*/);
+  assert.match(textos, /\*\*\* 1º \*\*\*/);
+  assert.doesNotMatch(textos, /Lubina/);
+  assert.equal(await pendientesEnSala(), 2); // segundo y postre siguen sin enviar en sala
+
+  // Una línea ya enviada no puede cambiar de tiempo
+  const cana = porNombre(r.datos.pedido, 'Cerveza caña');
+  assert.equal((await api('PATCH', `/pedidos/${p.id}/lineas/${cana.id}`, { tiempo: 2 }, tokenCamarero)).estado, 409);
+
+  // Marchar los segundos
+  r = await api('POST', `/pedidos/${p.id}/marchar`, { tiempo: 2 }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.marchadas, 1);
+  assert.equal(r.datos.tiempo, 2);
+  const lubina = porNombre(r.datos.pedido, 'Lubina a la plancha');
+  assert.equal(lubina.estado, 'enviado');
+  assert.ok(lubina.enviado_en && lubina.marchado_en);
+  assert.equal(porNombre(r.datos.pedido, 'Tarta de queso').estado, 'pendiente');
+  assert.match(r.datos.comandas.map((c) => c.texto).join('\n'), /\*\*\* MARCHA 2º \*\*\*/);
+  assert.equal(await pendientesEnSala(), 1); // solo queda el postre
+
+  // Marchar otra vez el mismo tiempo: nada pendiente, sin comanda vacía
+  r = await api('POST', `/pedidos/${p.id}/marchar`, { tiempo: 2 }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.marchadas, 0);
+  assert.deepEqual(r.datos.comandas, []);
+  assert.match(r.datos.mensaje, /No hay nada pendiente de marchar/);
+
+  // Enviar sin parámetros sigue enviando todo lo pendiente (compatibilidad)
+  r = await api('POST', `/pedidos/${p.id}/enviar`, {}, tokenCamarero);
+  assert.equal(r.datos.enviadas, 1);
+  assert.equal(porNombre(r.datos.pedido, 'Tarta de queso').estado, 'enviado');
+
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test marchas' });
+});
+
+test('marchas: tiempo explícito, cambio en pendiente y valores inválidos', async () => {
+  const fam = await api('POST', '/familias', { nombre: 'Guisos', color: '#123456', orden: 20, tiempo_defecto: 2 });
+  assert.equal(fam.estado, 201);
+  assert.equal(fam.datos.tiempo_defecto, 2);
+  assert.equal((await api('POST', '/familias', { nombre: 'Mala', tiempo_defecto: 9 })).estado, 400);
+
+  const creado = await api('POST', '/productos', { nombre: 'Cocido', precio: 1600, familia_id: fam.datos.id });
+  assert.equal(creado.estado, 201);
+  const producto = creado.datos;
+
+  const p = (await api('POST', '/pedidos', { nombre: 'Prueba tiempos' }, tokenCamarero)).datos;
+  // hereda el 2 de su familia
+  let r = await api('POST', `/pedidos/${p.id}/lineas`, { lineas: [{ producto_id: producto.id }] }, tokenCamarero);
+  assert.equal(r.datos.lineas[0].tiempo, 2);
+  const linea = r.datos.lineas[0];
+
+  // cambiar el tiempo de la familia no altera la línea ya creada (es una copia)
+  await api('PUT', `/familias/${fam.datos.id}`, { tiempo_defecto: 1 });
+  r = await api('GET', `/pedidos/${p.id}`, null, tokenCamarero);
+  assert.equal(r.datos.lineas[0].tiempo, 2);
+
+  // en pendiente sí se puede mover de tiempo
+  r = await api('PATCH', `/pedidos/${p.id}/lineas/${linea.id}`, { tiempo: 3 }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.lineas[0].tiempo, 3);
+
+  // tiempo explícito al añadir manda sobre el de la familia
+  r = await api('POST', `/pedidos/${p.id}/lineas`, { lineas: [{ producto_id: producto.id, tiempo: 0 }] }, tokenCamarero);
+  assert.equal(r.datos.lineas.find((l) => l.id !== linea.id).tiempo, 0);
+
+  // valores inválidos, en líneas, enviar y marchar
+  assert.equal((await api('POST', `/pedidos/${p.id}/lineas`, { lineas: [{ producto_id: producto.id, tiempo: 4 }] }, tokenCamarero)).estado, 400);
+  assert.equal((await api('PATCH', `/pedidos/${p.id}/lineas/${linea.id}`, { tiempo: -1 }, tokenCamarero)).estado, 400);
+  assert.equal((await api('POST', `/pedidos/${p.id}/marchar`, { tiempo: 7 }, tokenCamarero)).estado, 400);
+  assert.equal((await api('POST', `/pedidos/${p.id}/marchar`, {}, tokenCamarero)).estado, 400);
+  assert.equal((await api('POST', `/pedidos/${p.id}/enviar`, { tiempos: [] }, tokenCamarero)).estado, 400);
+  assert.equal((await api('POST', `/pedidos/${p.id}/enviar`, { tiempos: [1, 'x'] }, tokenCamarero)).estado, 400);
+
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test tiempos' });
+  await api('DELETE', `/productos/${producto.id}`);
+  await api('DELETE', `/familias/${fam.datos.id}`);
+});
+
+test('migración v3 sobre una base v2', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRACIONES } = require('../server/db/schema');
+  const { abrirBaseDatos } = require('../server/db');
+
+  const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'tikeo-v2-'));
+  const fichero = path.join(carpeta, 'tikeo.db');
+  try {
+    // Base tal como quedaba con la 0.2a: migraciones 1 y 2 aplicadas, con datos
+    const vieja = new DatabaseSync(fichero);
+    vieja.exec('CREATE TABLE migraciones (version INTEGER PRIMARY KEY, nombre TEXT, aplicada_en TEXT)');
+    for (const m of MIGRACIONES.filter((x) => x.version <= 2)) {
+      vieja.exec(m.sql);
+      vieja.prepare('INSERT INTO migraciones (version, nombre) VALUES (?, ?)').run(m.version, m.nombre);
+    }
+    vieja.prepare("INSERT INTO usuarios (nombre, pin_hash, rol) VALUES ('Admin', 'x', 'admin')").run();
+    vieja.prepare("INSERT INTO familias (nombre) VALUES ('Principales')").run();
+    vieja.prepare("INSERT INTO productos (familia_id, nombre, precio, disponible) VALUES (1, 'Entrecot', 2200, 0)").run();
+    vieja.prepare("INSERT INTO pedidos (nombre) VALUES ('Mesa antigua')").run();
+    vieja.prepare("INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, precio_unitario) VALUES (1, 1, 'Entrecot', 2200)").run();
+    vieja.close();
+
+    const db = abrirBaseDatos(fichero);
+    try {
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3]);
+      assert.equal(db.get('SELECT tiempo_defecto FROM familias WHERE id = 1').tiempo_defecto, 1);
+      const linea = db.get('SELECT tiempo, marchado_en FROM lineas_pedido WHERE id = 1');
+      assert.equal(linea.tiempo, 1);
+      assert.equal(linea.marchado_en, null);
+      // y lo de la 0.2a sigue intacto
+      assert.equal(db.get('SELECT disponible FROM productos WHERE id = 1').disponible, 0);
+    } finally {
+      db.close();
+    }
+  } finally {
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  }
+});
