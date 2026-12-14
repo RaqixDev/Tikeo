@@ -13,10 +13,10 @@ const SIGUIENTE = { pendiente: 'en_preparacion', en_preparacion: 'listo', listo:
 const ANTERIOR = { en_preparacion: 'pendiente', listo: 'en_preparacion', servido: 'listo' };
 const ETIQUETA_ESTADO = {
   pendiente: 'Pendiente',
-  en_preparacion: 'En preparación',
+  en_preparacion: 'Preparando',
   listo: 'Listo',
   servido: 'Servido',
-  anulado: 'Anulada',
+  anulado: 'Anulado',
 };
 const ICONO_ESTADO = { pendiente: '○', en_preparacion: '◐', listo: '✓', servido: '✔', anulado: '✕' };
 
@@ -92,18 +92,26 @@ export default function Cocina() {
     }
   };
 
+  // Tocar una línea de la tarjeta avanza TODAS las líneas reales del grupo
+  // visual («2× Croquetas» son dos líneas de dos menús): una sola llamada
+  // atómica, para que nunca quede medio grupo avanzado.
+  const idsDe = (linea) => linea.linea_ids && linea.linea_ids.length ? linea.linea_ids : [linea.id];
+  const claveDe = (linea) => `linea-${idsDe(linea).join('-')}`;
+
   const avanzarLinea = (linea) => {
     const destino = SIGUIENTE[linea.estado_cocina];
     if (!destino || linea.anulada) return;
-    actuar(`linea-${linea.id}`, () => post(`/cocina/lineas/${linea.id}/estado`, { estado_cocina: destino }));
+    actuar(claveDe(linea), () => post('/cocina/lineas/estado', {
+      linea_ids: idsDe(linea), estado_cocina: destino,
+    }));
   };
 
   const retrocederLinea = (e, linea) => {
     e.stopPropagation();
     const destino = ANTERIOR[linea.estado_cocina];
     if (!destino || linea.anulada) return;
-    actuar(`linea-${linea.id}`, async () => {
-      await post(`/cocina/lineas/${linea.id}/estado`, { estado_cocina: destino });
+    actuar(claveDe(linea), async () => {
+      await post('/cocina/lineas/estado', { linea_ids: idsDe(linea), estado_cocina: destino });
       // Al deshacer un servido, la mesa vuelve a En cocina: enseñarla allí.
       if (vista === 'terminadas') setVista('en_cocina');
     });
@@ -200,8 +208,12 @@ export default function Cocina() {
             const activas = t.lineas.filter((l) => !l.anulada);
             const todoListo = activas.length > 0 && activas.every((l) => l.estado_cocina === 'listo' || l.estado_cocina === 'servido');
             const progreso = t.progreso || {
-              listas: activas.filter((l) => l.estado_cocina === 'listo' || l.estado_cocina === 'servido').length,
-              total: activas.length,
+              // Respaldo si la API no trae progreso: platos reales, sumando
+              // cantidades, no filas agrupadas.
+              listas: activas
+                .filter((l) => l.estado_cocina === 'listo' || l.estado_cocina === 'servido')
+                .reduce((n, l) => n + (Number(l.cantidad) || 0), 0),
+              total: activas.reduce((n, l) => n + (Number(l.cantidad) || 0), 0),
             };
             const secciones = t.secciones && t.secciones.length
               ? t.secciones
@@ -212,6 +224,9 @@ export default function Cocina() {
                   lineas: t.lineas.filter((l) => l.tiempo === tiempo),
                 }))
                 .filter((sec) => sec.lineas.length);
+            // Altura de la tarjeta según lo pintado: grupos, no líneas reales.
+            const filasPintadas = secciones.reduce(
+              (n, sec) => n + (sec.grupos ? sec.grupos.length : sec.lineas.length), 0);
             const todoServido = activas.length > 0
               && activas.every((l) => l.estado_cocina === 'servido');
             const claseAntiguedad = terminadas ? 'terminada'
@@ -221,7 +236,7 @@ export default function Cocina() {
             return (
               <article
                 key={t.id}
-                className={`kds-tarjeta ${claseAntiguedad} estado-${t.estado_cocina} ${t.lineas.length > 11 ? 'larga' : ''}`}
+                className={`kds-tarjeta ${claseAntiguedad} estado-${t.estado_cocina} ${filasPintadas > 11 ? 'larga' : ''}`}
               >
                 <header className="kds-cab">
                   <div className="kds-mesa">
@@ -279,12 +294,12 @@ export default function Cocina() {
                             <span className="kds-seccion-ok">✓ Listo</span>
                           ) : null}
                         </div>
-                        {sec.lineas.map((l) => (
+                        {(sec.grupos || sec.lineas).map((l) => (
                           <div
-                            key={l.id}
+                            key={idsDe(l).join('-')}
                             role="button"
                             tabIndex={l.anulada ? -1 : 0}
-                            className={`kds-linea estado-${l.anulada ? 'anulado' : l.estado_cocina} ${l.menu_nombre ? 'kds-linea-menu' : ''} ${ocupado === `linea-${l.id}` ? 'ocupada' : ''}`}
+                            className={`kds-linea estado-${l.anulada ? 'anulado' : l.estado_cocina} ${ocupado === claveDe(l) ? 'ocupada' : ''}`}
                             onClick={() => avanzarLinea(l)}
                             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); avanzarLinea(l); } }}
                             title={l.anulada ? 'Línea anulada' : `Tocar para pasar a ${ETIQUETA_ESTADO[SIGUIENTE[l.estado_cocina]] || ''}`}
@@ -292,11 +307,6 @@ export default function Cocina() {
                             <span className="kds-cant">{cantidad(l.cantidad)}×</span>
                             <span className="kds-nombre">
                               {l.nombre}
-                              {l.menu_nombre && (
-                                <span className="kds-etiqueta-menu" title={`${l.menu_nombre}${l.menu_grupo_nombre ? ` · ${l.menu_grupo_nombre}` : ''}`}>
-                                  🍽 Menú{l.menu_grupo_nombre ? ` · ${l.menu_grupo_nombre}` : ''}
-                                </span>
-                              )}
                               {l.modificadores.length > 0 && (
                                 <small>{l.modificadores.map((m) => m.nombre).join(' · ')}</small>
                               )}
@@ -309,7 +319,7 @@ export default function Cocina() {
                               {ICONO_ESTADO[l.anulada ? 'anulado' : l.estado_cocina]}{' '}
                               {ETIQUETA_ESTADO[l.anulada ? 'anulado' : l.estado_cocina]}
                             </span>
-                            {!l.anulada && ANTERIOR[l.estado_cocina] && (
+                            {!l.anulada && ANTERIOR[l.estado_cocina] ? (
                               <button
                                 className="kds-retroceder"
                                 aria-label="Volver un paso atrás"
@@ -318,6 +328,8 @@ export default function Cocina() {
                               >
                                 ↩
                               </button>
+                            ) : (
+                              <span className="kds-retroceder-hueco" aria-hidden="true" />
                             )}
                           </div>
                         ))}

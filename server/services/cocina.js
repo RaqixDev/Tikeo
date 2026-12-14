@@ -18,6 +18,38 @@ function validarEstadoCocina(v) {
   return v;
 }
 
+// Agrupación solo visual/operativa para la tarjeta: dentro de una sección,
+// las líneas iguales (mismo plato, modificadores, nota y estación) y en el
+// mismo estado se pintan como una sola con la cantidad sumada, p. ej.
+// «2× Croquetas caseras», aunque vengan de dos menús distintos. Si el
+// estado difiere no se mezclan, para no mentir sobre lo que está listo, y
+// las anuladas nunca se mezclan con las activas. Las líneas reales no
+// cambian: el grupo guarda sus ids para avanzarlas/retrocederlas juntas.
+function agruparLineasCocina(lineas) {
+  const grupos = [];
+  const porClave = new Map();
+  for (const l of lineas) {
+    const clave = JSON.stringify([
+      l.anulada ? 'anulada' : l.estado_cocina,
+      l.anulada ? (l.anulado_motivo || '') : '',
+      l.nombre,
+      (l.modificadores || []).map((m) => m.nombre),
+      l.notas || '',
+      l.impresora_id ?? null,
+    ]);
+    let g = porClave.get(clave);
+    if (!g) {
+      g = { ...l, cantidad: 0, linea_ids: [], lineas_agrupadas: 0 };
+      porClave.set(clave, g);
+      grupos.push(g);
+    }
+    g.cantidad += l.cantidad;
+    g.linea_ids.push(l.id);
+    g.lineas_agrupadas++;
+  }
+  return grupos;
+}
+
 class ServicioCocina {
   constructor(db, eventos, pedidos) {
     this.db = db;
@@ -179,12 +211,17 @@ class ServicioCocina {
           .sort()[0] || null;
         const primera = referencia.find((l) => (l.marchado_en || l.enviado_en) === desde);
         const secciones = [0, 1, 2, 3]
-          .map((tiempo) => ({
-            tiempo,
-            tiempo_nombre: NOMBRES_TIEMPO[tiempo],
-            tiempo_etiqueta: ETIQUETAS_TIEMPO[tiempo],
-            lineas: t.lineas.filter((l) => l.tiempo === tiempo),
-          }))
+          .map((tiempo) => {
+            const lineasSeccion = t.lineas.filter((l) => l.tiempo === tiempo);
+            return {
+              tiempo,
+              tiempo_nombre: NOMBRES_TIEMPO[tiempo],
+              tiempo_etiqueta: ETIQUETAS_TIEMPO[tiempo],
+              lineas: lineasSeccion,
+              // Lo que se pinta en la tarjeta: iguales agrupadas (2× …).
+              grupos: agruparLineasCocina(lineasSeccion),
+            };
+          })
           .filter((sec) => sec.lineas.length);
         return {
           ...t,
@@ -198,9 +235,14 @@ class ServicioCocina {
             ? ESTADOS_COCINA[Math.min(...activas.map((l) => ESTADOS_COCINA.indexOf(l.estado_cocina)))]
             : 'anulado',
           anulada: activas.length === 0,
+          // Progreso en platos reales, no en filas agrupadas ni en líneas:
+          // una línea de 2× croquetas listas cuenta como 2, igual que dos
+          // líneas de croquetas agrupadas en una sola fila.
           progreso: {
-            listas: activas.filter((l) => l.estado_cocina === 'listo' || l.estado_cocina === 'servido').length,
-            total: activas.length,
+            listas: activas
+              .filter((l) => l.estado_cocina === 'listo' || l.estado_cocina === 'servido')
+              .reduce((n, l) => n + (Number(l.cantidad) || 0), 0),
+            total: activas.reduce((n, l) => n + (Number(l.cantidad) || 0), 0),
           },
           minutos: desde
             ? Math.max(0, Math.floor((Date.now() - new Date(desde.replace(' ', 'T')).getTime()) / 60000))
@@ -268,29 +310,61 @@ class ServicioCocina {
     this.pedidos.notificar(pedidoId);
   }
 
+  // Una línea solo puede moverse un paso y debe estar enviada y activa.
+  validarLineaCocina(l, destino) {
+    if (l.menu_es_base) throw err.conflicto('La línea base de un menú no va a cocina');
+    if (l.rectifica_pedido_id) throw err.conflicto('Esa línea es de un ticket rectificativo');
+    if (l.estado === 'anulado' || l.pedido_estado === 'anulado')
+      throw err.conflicto('La línea está anulada');
+    if (l.estado !== 'enviado')
+      throw err.conflicto('La línea aún no se ha enviado a cocina');
+    const de = ESTADOS_COCINA.indexOf(l.estado_cocina);
+    const a = ESTADOS_COCINA.indexOf(destino);
+    if (Math.abs(a - de) > 1)
+      throw err.conflicto(
+        `No se puede pasar de ${l.estado_cocina} a ${destino}: avanza paso a paso o usa el botón de la tarjeta`
+      );
+  }
+
   // Avanza (o retrocede un paso, si cocina se equivoca) el estado de una línea.
   cambiarEstadoLinea(lineaId, datos, ctx) {
     const destino = validarEstadoCocina(datos?.estado_cocina);
     const resultado = this.db.tx(() => {
       const l = this.linea(lineaId);
-      if (l.menu_es_base) throw err.conflicto('La línea base de un menú no va a cocina');
-      if (l.rectifica_pedido_id) throw err.conflicto('Esa línea es de un ticket rectificativo');
-      if (l.estado === 'anulado' || l.pedido_estado === 'anulado')
-        throw err.conflicto('La línea está anulada');
-      if (l.estado !== 'enviado')
-        throw err.conflicto('La línea aún no se ha enviado a cocina');
-      const de = ESTADOS_COCINA.indexOf(l.estado_cocina);
-      const a = ESTADOS_COCINA.indexOf(destino);
-      if (Math.abs(a - de) > 1)
-        throw err.conflicto(
-          `No se puede pasar de ${l.estado_cocina} a ${destino}: avanza paso a paso o usa el botón de la tarjeta`
-        );
-      return a === de ? l : this.aplicarEstado(l, destino, ctx);
+      this.validarLineaCocina(l, destino);
+      return l.estado_cocina === destino ? l : this.aplicarEstado(l, destino, ctx);
     });
     this.notificar(resultado.pedido_id, { linea_id: lineaId, estado_cocina: destino });
     const { modificadores_json, ...linea } = resultado;
     return {
       linea: { ...linea, modificadores: modificadores_json ? JSON.parse(modificadores_json) : [] },
+    };
+  }
+
+  // Avanza o retrocede un paso VARIAS líneas a la vez, atómicamente: es el
+  // toque sobre una línea agrupada de la tarjeta («2× Croquetas»). Si una
+  // sola línea no puede moverse, no se mueve ninguna. Auditoría por línea
+  // y un evento cocina por pedido afectado, como en el cambio individual.
+  cambiarEstadoLineas(datos, ctx) {
+    const destino = validarEstadoCocina(datos?.estado_cocina);
+    const idsCrudos = datos?.linea_ids;
+    if (!Array.isArray(idsCrudos) || !idsCrudos.length || idsCrudos.length > 100)
+      throw err.peticion('linea_ids debe ser una lista de 1 a 100 ids');
+    const ids = [...new Set(idsCrudos.map((id) => entero(id, 'linea_ids')))];
+    const resultados = this.db.tx(() => {
+      const lineas = ids.map((id) => this.linea(id));
+      for (const l of lineas) this.validarLineaCocina(l, destino);
+      return lineas.map((l) => (l.estado_cocina === destino ? l : this.aplicarEstado(l, destino, ctx)));
+    });
+    for (const pedidoId of new Set(resultados.map((l) => l.pedido_id)))
+      this.notificar(pedidoId, { linea_ids: ids, estado_cocina: destino });
+    return {
+      actualizadas: resultados.length,
+      estado_cocina: destino,
+      lineas: resultados.map(({ modificadores_json, ...linea }) => ({
+        ...linea,
+        modificadores: modificadores_json ? JSON.parse(modificadores_json) : [],
+      })),
     };
   }
 
