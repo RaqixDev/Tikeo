@@ -114,7 +114,8 @@ PATCH /api/pedidos/:id            { comensales?, nombre?, notas?, descuento_pct?
 POST  /api/pedidos/:id/lineas     { lineas: [{ producto_id, cantidad, modificadores: [ids], notas, precio?, tiempo? }] }
                                    (precio solo en productos de precio libre; línea libre: { nombre, precio, impuesto_pct, tiempo? })
 POST  /api/pedidos/:id/menus      { menu_id, elecciones: [{ grupo_id, producto_id|null, notas? }], forzar? }
-                                   añade un menú del día entero (ver «Menús del día»)
+                                   o { menu_id, instancias: [{ elecciones: [...] }, ...], forzar? }
+                                   añade uno o varios menús del día enteros (ver «Menús del día»)
 PATCH /api/pedidos/:id/lineas/:l  { cantidad?, notas?, precio?, tiempo? }   (solo líneas pendientes)
 DELETE /api/pedidos/:id/lineas/:l?motivo=...   pendiente → se borra; enviada → se anula (encargado)
 POST  /api/pedidos/:id/enviar     marca lo pendiente como enviado e imprime las comandas
@@ -210,14 +211,20 @@ ninguna, y cada grupo necesita al menos un producto existente (sin repetir dentr
 Datos inválidos responden **400**. Crear, editar, desactivar y duplicar emite el evento
 WebSocket `catalogo` con `{ tabla: "menus", id }`.
 
-**Pedir un menú** (`POST /api/pedidos/:id/menus`) devuelve el pedido completo más
-`menu_instancia`, el identificador que agrupa las líneas creadas:
+**Pedir menús** (`POST /api/pedidos/:id/menus`) devuelve el pedido completo más
+`menu_instancias` (los identificadores que agrupan las líneas de cada menú creado) y
+`menu_instancia` con la primera, por compatibilidad. Con `elecciones` se pide un menú;
+con `instancias` se piden varios del mismo menú en **una sola operación atómica** (el
+selector ×2..×5 de la pantalla de pedido: dos personas, dos elecciones por sección,
+pudiendo repetir plato). Si cualquier instancia es inválida o trae un plato agotado, no
+se crea ninguna. Entre 1 y 20 instancias; mandar `elecciones` e `instancias` a la vez
+responde **400**.
 
 - Una elección por grupo. Grupo obligatorio sin elección (o con `producto_id: null`) → **400**.
   Grupo opcional con `producto_id: null` o ausente → sin esa elección y **sin descontar precio**
   («sin postre»). Producto que no pertenece al grupo, o grupo de otro menú → **400**.
 - Plato **agotado (86)** o desactivado → **409** nombrando el plato, y no se crea ninguna línea
-  (nada de medios menús). Menú desactivado → **409**; menú inexistente → **404**.
+  de ninguna instancia (nada de medios menús). Menú desactivado → **409**; menú inexistente → **404**.
 - **Fuera de franja**: un camarero recibe **409** («no se ofrece ahora»). Un encargado puede
   forzarlo con `"forzar": true`; queda en auditoría con acción `menu_forzado`. Un camarero que
   intente forzar recibe **403**. Dentro de franja puede pedirlo cualquiera.

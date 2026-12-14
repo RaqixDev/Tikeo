@@ -608,6 +608,30 @@ select.campo { appearance: auto; }
 .menu-plato.agotado { opacity: .5; filter: grayscale(.8); cursor: not-allowed; }
 .menu-plato.agotado .menu-plato-nombre { text-decoration: line-through; }
 .menu-plato-sin { border-style: dashed; }
+.menu-cuenta { color: #ffc078; font-weight: 800; white-space: nowrap; }
+.menu-elegidas { display: flex; gap: 8px; flex-wrap: wrap; }
+.menu-elegida {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 46px;
+  background: var(--panel-2); border: 2px dashed var(--borde); border-radius: 10px;
+  padding: 6px 12px; font-size: 16px; font-weight: 600; color: var(--suave);
+}
+.menu-elegida b {
+  background: var(--borde); color: var(--texto); border-radius: 50%;
+  width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px;
+}
+.menu-elegida.hecha { border-style: solid; border-color: rgba(34, 165, 90, .65); color: var(--texto); }
+.menu-elegida.hecha b { background: rgba(34, 165, 90, .8); color: #fff; }
+.menu-elegida.siguiente { border-color: var(--primario); color: var(--texto); }
+.menu-elegida-quitar {
+  background: none; border: none; color: #ffa8a8; font-size: 18px; font-weight: 800;
+  min-width: 36px; min-height: 36px; cursor: pointer; padding: 0;
+}
+.menu-plato-veces {
+  background: var(--primario); color: #fff; border-radius: 999px;
+  padding: 1px 9px; margin-left: 8px; font-size: 15px; font-weight: 800; white-space: nowrap;
+}
+.menu-resumen-persona { margin: 4px 0 0; font-size: 17px; color: #ffc078; }
+.tarjeta-menu-precio small { font-size: 14px; color: var(--suave); font-weight: 600; }
 .menu-total-vivo small { color: var(--suave); font-size: 14px; font-weight: 600; }
 .menu-resumen { display: flex; flex-direction: column; gap: 6px; }
 .menu-resumen-fila {

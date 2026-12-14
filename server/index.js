@@ -259,7 +259,8 @@ async function crearServidor({
   api.get('/pedidos/:id', (req, res) => res.json(pedidos.obtener(id(req))));
   api.patch('/pedidos/:id', (req, res) => res.json(pedidos.actualizar(id(req), req.body || {}, req.ctx)));
   api.post('/pedidos/:id/lineas', (req, res) => res.json(pedidos.agregarLineas(id(req), req.body?.lineas, req.ctx)));
-  // Añadir un menú del día: { menu_id, elecciones: [{ grupo_id, producto_id|null }], forzar? }
+  // Añadir menús del día: { menu_id, elecciones: [...] } o varias instancias
+  // atómicas { menu_id, instancias: [{ elecciones: [...] }, ...] }, forzar?
   api.post('/pedidos/:id/menus', (req, res) => res.json(menus.agregarAPedido(id(req), req.body || {}, req.ctx)));
 
   // ---------- Menús del día ----------

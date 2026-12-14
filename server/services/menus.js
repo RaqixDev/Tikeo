@@ -288,18 +288,28 @@ class ServicioMenus {
     return this.obtener(nuevoId);
   }
 
-  // ---------- Pedir un menú ----------
+  // ---------- Pedir menús ----------
 
   // datos: { menu_id, elecciones: [{ grupo_id, producto_id|null, notas? }], forzar? }
+  // o varias instancias atómicas (p. ej. ×2 en la pantalla de pedido):
+  // { menu_id, instancias: [{ elecciones: [...] }, { elecciones: [...] }], forzar? }
   // Grupo obligatorio sin elección -> 400. Grupo opcional con producto_id
   // null (o ausente) -> sin esa elección, sin descontar precio. Plato
-  // agotado -> 409 nombrándolo y sin crear ninguna línea (transacción).
+  // agotado -> 409 nombrándolo y sin crear ninguna línea de ninguna
+  // instancia (validación completa previa + transacción).
   // Fuera de franja: camarero rechazado; encargado con forzar=true puede y
   // queda auditado (menu_forzado).
   agregarAPedido(pedidoId, datos, ctx) {
     const menuId = entero(datos?.menu_id, 'menu_id');
-    if (!Array.isArray(datos.elecciones)) throw err.peticion('Indica las elecciones del menú');
-    const instancia = crypto.randomUUID();
+    if (datos?.elecciones !== undefined && datos?.instancias !== undefined)
+      throw err.peticion('Indica elecciones o instancias, no ambas');
+    const lista = datos?.instancias !== undefined ? datos.instancias : [{ elecciones: datos?.elecciones }];
+    if (!Array.isArray(lista) || !lista.length || lista.length > 20)
+      throw err.peticion('Indica entre 1 y 20 instancias del menú');
+    for (const inst of lista)
+      if (!inst || !Array.isArray(inst.elecciones))
+        throw err.peticion('Indica las elecciones de cada menú');
+    const instancias = lista.map(() => crypto.randomUUID());
     this.db.tx(() => {
       this.pedidos.abierto(pedidoId);
       const menu = this.db.get('SELECT * FROM menus WHERE id = ?', menuId);
@@ -315,80 +325,92 @@ class ServicioMenus {
           throw err.prohibido('Solo un encargado puede forzar un menú fuera de su franja');
         this.pedidos.auditar(ctx, 'menu_forzado', 'pedido', pedidoId, {
           menu_id: menu.id, menu_nombre: menu.nombre, franja: describirFranja(menu),
-          menu_instancia: instancia,
+          menu_instancia: instancias[0], menu_instancias: instancias, cantidad: instancias.length,
         });
       }
 
       const grupos = this.db.all(
         'SELECT * FROM menu_grupos WHERE menu_id = ? ORDER BY orden, id', menu.id
       );
-      const porGrupo = new Map();
-      for (const e of datos.elecciones) {
-        const grupoId = entero(e?.grupo_id, 'grupo_id');
-        if (!grupos.some((g) => g.id === grupoId))
-          throw err.peticion('Ese grupo no pertenece a este menú');
-        if (porGrupo.has(grupoId)) throw err.peticion('Solo una elección por grupo del menú');
-        porGrupo.set(grupoId, e);
-      }
-
-      // Validar todas las elecciones antes de insertar nada.
-      const elegidas = [];
-      for (const g of grupos) {
-        const e = porGrupo.get(g.id);
-        const productoId = e?.producto_id ?? null;
-        if (productoId === null) {
-          if (g.obligatorio) throw err.peticion(`Debes elegir una opción de "${g.nombre}"`);
-          continue;
+      // Validar TODAS las instancias antes de insertar nada: si la segunda
+      // trae un plato agotado, no se crea tampoco la primera.
+      const validadas = lista.map((inst, indice) => {
+        const porGrupo = new Map();
+        for (const e of inst.elecciones) {
+          const grupoId = entero(e?.grupo_id, 'grupo_id');
+          if (!grupos.some((g) => g.id === grupoId))
+            throw err.peticion('Ese grupo no pertenece a este menú');
+          if (porGrupo.has(grupoId)) throw err.peticion('Solo una elección por grupo del menú');
+          porGrupo.set(grupoId, e);
         }
-        const relacion = this.db.get(
-          'SELECT suplemento FROM menu_grupo_productos WHERE grupo_id = ? AND producto_id = ?',
-          g.id, entero(productoId, 'producto_id')
-        );
-        if (!relacion)
-          throw err.peticion(`Ese producto no está en el grupo "${g.nombre}" del menú`);
-        const prod = this.db.get(
-          `SELECT p.*, i.porcentaje AS iva, f.impresora_id AS impresora_familia
-           FROM productos p LEFT JOIN impuestos i ON i.id = p.impuesto_id
-           LEFT JOIN familias f ON f.id = p.familia_id WHERE p.id = ?`,
-          productoId
-        );
-        if (!prod || !prod.activo)
-          throw err.conflicto(`Producto no disponible: ${prod?.nombre || productoId}`);
-        if (!prod.disponible) throw err.conflicto(`Producto agotado: ${prod.nombre}`);
-        elegidas.push({
-          grupo: g, prod, suplemento: relacion.suplemento,
-          notas: texto(e.notas, 'notas', { opcional: true, max: 200 }),
-        });
-      }
+        const elegidas = [];
+        for (const g of grupos) {
+          const e = porGrupo.get(g.id);
+          const productoId = e?.producto_id ?? null;
+          if (productoId === null) {
+            if (g.obligatorio)
+              throw err.peticion(
+                lista.length > 1
+                  ? `Debes elegir una opción de "${g.nombre}" en el menú ${indice + 1} de ${lista.length}`
+                  : `Debes elegir una opción de "${g.nombre}"`
+              );
+            continue;
+          }
+          const relacion = this.db.get(
+            'SELECT suplemento FROM menu_grupo_productos WHERE grupo_id = ? AND producto_id = ?',
+            g.id, entero(productoId, 'producto_id')
+          );
+          if (!relacion)
+            throw err.peticion(`Ese producto no está en el grupo "${g.nombre}" del menú`);
+          const prod = this.db.get(
+            `SELECT p.*, i.porcentaje AS iva, f.impresora_id AS impresora_familia
+             FROM productos p LEFT JOIN impuestos i ON i.id = p.impuesto_id
+             LEFT JOIN familias f ON f.id = p.familia_id WHERE p.id = ?`,
+            productoId
+          );
+          if (!prod || !prod.activo)
+            throw err.conflicto(`Producto no disponible: ${prod?.nombre || productoId}`);
+          if (!prod.disponible) throw err.conflicto(`Producto agotado: ${prod.nombre}`);
+          elegidas.push({
+            grupo: g, prod, suplemento: relacion.suplemento,
+            notas: texto(e.notas, 'notas', { opcional: true, max: 200 }),
+          });
+        }
+        return elegidas;
+      });
 
       const marca = ahora();
-      // Línea base: el precio cerrado. Ya «enviada/servida» para que no
-      // aparezca en cocina ni cuente como pendiente; sin impresora.
-      this.db.run(
-        `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct,
-           impresora_id, tiempo, estado, estado_cocina, enviado_en, marchado_en, servido_en,
-           usuario_id, dispositivo_id, menu_instancia, menu_id, menu_nombre, menu_grupo_nombre,
-           menu_es_base, suplemento)
-         VALUES (?, NULL, ?, 1, ?, ?, NULL, 1, 'enviado', 'servido', ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0)`,
-        pedidoId, menu.nombre, menu.precio, menu.impuesto_pct, marca, marca, marca,
-        ctx.usuario.id, ctx.dispositivo_id, instancia, menu.id, menu.nombre
-      );
-      for (const { grupo, prod, suplemento, notas } of elegidas)
+      validadas.forEach((elegidas, i) => {
+        const instancia = instancias[i];
+        // Línea base: el precio cerrado. Ya «enviada/servida» para que no
+        // aparezca en cocina ni cuente como pendiente; sin impresora.
         this.db.run(
           `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct,
-             notas, impresora_id, tiempo, usuario_id, dispositivo_id,
-             menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)`,
-          pedidoId, prod.id, prod.nombre_corto || prod.nombre, 1, suplemento, prod.iva ?? 0,
-          notas, prod.impresora_id ?? prod.impresora_familia ?? null, grupo.tiempo,
-          ctx.usuario.id, ctx.dispositivo_id, instancia, menu.id, menu.nombre, grupo.nombre,
-          suplemento
+             impresora_id, tiempo, estado, estado_cocina, enviado_en, marchado_en, servido_en,
+             usuario_id, dispositivo_id, menu_instancia, menu_id, menu_nombre, menu_grupo_nombre,
+             menu_es_base, suplemento)
+           VALUES (?, NULL, ?, 1, ?, ?, NULL, 1, 'enviado', 'servido', ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0)`,
+          pedidoId, menu.nombre, menu.precio, menu.impuesto_pct, marca, marca, marca,
+          ctx.usuario.id, ctx.dispositivo_id, instancia, menu.id, menu.nombre
         );
+        for (const { grupo, prod, suplemento, notas } of elegidas)
+          this.db.run(
+            `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct,
+               notas, impresora_id, tiempo, usuario_id, dispositivo_id,
+               menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)`,
+            pedidoId, prod.id, prod.nombre_corto || prod.nombre, 1, suplemento, prod.iva ?? 0,
+            notas, prod.impresora_id ?? prod.impresora_familia ?? null, grupo.tiempo,
+            ctx.usuario.id, ctx.dispositivo_id, instancia, menu.id, menu.nombre, grupo.nombre,
+            suplemento
+          );
+      });
       this.pedidos.recalcular(pedidoId);
     });
     this.pedidos.notificar(pedidoId);
     const pedido = this.pedidos.obtener(pedidoId);
-    pedido.menu_instancia = instancia;
+    pedido.menu_instancia = instancias[0]; // compatibilidad: primera instancia
+    pedido.menu_instancias = instancias;
     return pedido;
   }
 }

@@ -160,14 +160,17 @@ export default function Pedido({ pedidoId }) {
   };
 
   const pulsarMenu = async (menu) => {
-    if (menu.disponible_ahora) return setModal({ tipo: 'menu', menu, forzar: false });
+    // El selector ×1..×5 también manda en menús: ×2 compone dos menús a
+    // la vez, tecleando dos elecciones en cada sección.
+    const cantidad = multiplicador;
+    if (menu.disponible_ahora) { setMultiplicador(1); return setModal({ tipo: 'menu', menu, cantidad, forzar: false }); }
     // Fuera de franja solo lo ve (y lo puede forzar) un encargado.
     if (!esEncargado(usuario)) return;
     const ok = await ui.confirmar(
       `«${menu.nombre}» no se ofrece ahora (franja: ${textoFranja(menu)}). ¿Forzarlo como encargado? Quedará registrado en auditoría.`,
       { titulo: 'Menú fuera de franja', si: 'Forzar menú' },
     );
-    if (ok) setModal({ tipo: 'menu', menu, forzar: true });
+    if (ok) { setMultiplicador(1); setModal({ tipo: 'menu', menu, cantidad, forzar: true }); }
   };
 
   const menuAnadido = (r) => {
@@ -175,7 +178,7 @@ export default function Pedido({ pedidoId }) {
     setPedido(r);
     setSeleccion(null);
     setMenuSel(r.menu_instancia || null);
-    ui.aviso('Menú añadido a la cuenta', 'ok');
+    ui.aviso(r.menu_instancias?.length > 1 ? `${r.menu_instancias.length} menús añadidos a la cuenta` : 'Menú añadido a la cuenta', 'ok');
     setTimeout(() => listaRef.current?.scrollTo({ top: 1e6, behavior: 'smooth' }), 30);
   };
 
@@ -518,7 +521,7 @@ export default function Pedido({ pedidoId }) {
         <div className="familias">
           <button className={`familia familia-menus ${modoMenus && !busqueda ? 'activa' : ''}`}
             onClick={abrirMenus} title="Menús del día: precio cerrado con elecciones">
-            🍽 Menús
+            🍽 Menús{multiplicador > 1 ? ` ×${multiplicador}` : ''}
           </button>
           {familias.map((f) => (
             <button key={f.id} className={`familia ${f.id === familia?.id && !busqueda && !modoMenus ? 'activa' : ''}`}
@@ -528,7 +531,7 @@ export default function Pedido({ pedidoId }) {
           ))}
         </div>
         {modoMenus && !busqueda ? (
-          <PanelMenus menus={menusLista} usuario={usuario} onPulsar={pulsarMenu} />
+          <PanelMenus menus={menusLista} usuario={usuario} cantidad={multiplicador} onPulsar={pulsarMenu} />
         ) : (<>
         <div className="selector-tiempos" aria-label="Tiempo en el que se añade el producto">
           <span className="selector-tiempos-titulo">Tiempo:</span>
@@ -561,7 +564,7 @@ export default function Pedido({ pedidoId }) {
       </section>
 
       {modal?.tipo === 'menu' && (
-        <AsistenteMenu menu={modal.menu} forzar={modal.forzar} pedidoId={pedido.id}
+        <AsistenteMenu menu={modal.menu} cantidad={modal.cantidad || 1} forzar={modal.forzar} pedidoId={pedido.id}
           onCerrar={() => setModal(null)} onAnadido={menuAnadido} />
       )}
       {modal?.tipo === 'modificadores' && (
@@ -695,7 +698,7 @@ function GrupoMenuLinea({ grupo, abierto, seleccionado, seleccion, onCabecera, o
 // Panel de menús en la carta: el camarero solo ve los que se ofrecen
 // ahora; el encargado ve también los de fuera de franja, marcados, y
 // puede forzarlos (con confirmación y auditoría).
-function PanelMenus({ menus, usuario, onPulsar }) {
+function PanelMenus({ menus, usuario, cantidad = 1, onPulsar }) {
   if (!menus) return <div className="vacio panel-menus-vacio">Cargando menús…</div>;
   const encargado = esEncargado(usuario);
   const visibles = encargado ? menus : menus.filter((m) => m.disponible_ahora);
@@ -714,8 +717,8 @@ function PanelMenus({ menus, usuario, onPulsar }) {
       {visibles.map((m) => (
         <button key={m.id} className={`tarjeta-menu ${m.disponible_ahora ? '' : 'fuera-franja'}`} onClick={() => onPulsar(m)}>
           <span className="tarjeta-menu-cab">
-            <span className="tarjeta-menu-nombre">🍽 {m.nombre}</span>
-            <span className="tarjeta-menu-precio">{euros(m.precio)}</span>
+            <span className="tarjeta-menu-nombre">🍽 {cantidad > 1 ? `${cantidad} × ` : ''}{m.nombre}</span>
+            <span className="tarjeta-menu-precio">{euros(cantidad * m.precio)}{cantidad > 1 ? <small> ({euros(m.precio)} c/u)</small> : ''}</span>
           </span>
           <span className="tarjeta-menu-grupos">
             {(m.grupos || []).map((g) => g.nombre).join(' · ') || 'Sin grupos'}

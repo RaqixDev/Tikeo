@@ -1555,6 +1555,92 @@ test('menú: modificar prohibido y reglas de eliminar/anular', async () => {
   await api('POST', `/pedidos/${b.p.id}/anular`, { motivo: 'test menú eliminar' });
 });
 
+test('menú ×2: dos instancias atómicas, repetir plato, opcionales y dividir una', async () => {
+  const agua = await productoDemo('Agua 50cl');
+  const copa = await productoDemo('Copa Rioja');
+  const ensalada = await productoDemo('Ensalada mixta');
+  const croquetas = await productoDemo('Croquetas caseras');
+  const paella = await productoDemo('Paella (ración)');
+  const entrecot = await productoDemo('Entrecot');
+  const flan = await productoDemo('Flan casero');
+  const menu = await crearMenuPrueba('Menú por dos', [
+    { nombre: 'Bebida', tiempo: 0, obligatorio: false, productos: [{ producto_id: agua.id }, { producto_id: copa.id, suplemento: 150 }] },
+    { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }, { producto_id: croquetas.id }] },
+    { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: paella.id }, { producto_id: entrecot.id, suplemento: 400 }] },
+    { nombre: 'Postre', tiempo: 3, obligatorio: false, productos: [{ producto_id: flan.id }] },
+  ]);
+  const cat = (await api('GET', '/catalogo')).datos;
+  const tarjetaPago = cat.metodos_pago.find((m) => m.tipo === 'tarjeta');
+  if (!(await api('GET', '/caja')).datos) await api('POST', '/caja/abrir', { fondo_inicial: 10000 });
+
+  const p = (await api('POST', '/pedidos', { nombre: 'Prueba menú por dos' }, tokenCamarero)).datos;
+  const pedirDos = (instancias) => api('POST', `/pedidos/${p.id}/menus`, { menu_id: menu.id, instancias }, tokenCamarero);
+  // Persona 1: copa, ensalada, paella, flan.
+  // Persona 2: sin bebida, ensalada repetida, entrecot (+4), sin postre.
+  const persona1 = [
+    eleccion(menu, 'Bebida', copa.id), eleccion(menu, 'Primero', ensalada.id),
+    eleccion(menu, 'Segundo', paella.id), eleccion(menu, 'Postre', flan.id),
+  ];
+  const persona2 = [
+    eleccion(menu, 'Bebida', null), eleccion(menu, 'Primero', ensalada.id),
+    eleccion(menu, 'Segundo', entrecot.id), eleccion(menu, 'Postre', null),
+  ];
+
+  // Sección obligatoria incompleta en la segunda instancia: 400 y nada creado.
+  let r = await pedirDos([{ elecciones: persona1 }, { elecciones: [eleccion(menu, 'Primero', ensalada.id)] }]);
+  assert.equal(r.estado, 400);
+  assert.match(r.datos.error, /"Segundo" en el menú 2 de 2/);
+  assert.equal((await api('GET', `/pedidos/${p.id}`)).datos.lineas.length, 0);
+
+  // Agotado en la segunda instancia: 409 nombrándolo y ninguna instancia creada.
+  await api('PUT', `/productos/${entrecot.id}`, { disponible: 0 });
+  r = await pedirDos([{ elecciones: persona1 }, { elecciones: persona2 }]);
+  assert.equal(r.estado, 409);
+  assert.match(r.datos.error, /agotado: Entrecot/i);
+  assert.equal((await api('GET', `/pedidos/${p.id}`)).datos.lineas.length, 0, 'atómico: ni la primera instancia');
+  await api('PUT', `/productos/${entrecot.id}`, { disponible: 1 });
+
+  // ×2 correcto: 2 instancias, mismo plato repetido, opcionales 1 de 2,
+  // total = 2 × 14,50 + 1,50 + 4,00.
+  r = await pedirDos([{ elecciones: persona1 }, { elecciones: persona2 }]);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  assert.equal(r.datos.total, 2 * 1450 + 150 + 400);
+  assert.equal(r.datos.menu_instancias.length, 2);
+  assert.equal(r.datos.menu_instancia, r.datos.menu_instancias[0], 'compatibilidad con una instancia');
+  const [inst1, inst2] = r.datos.menu_instancias;
+  assert.notEqual(inst1, inst2);
+  const lineasDos = r.datos.lineas;
+  const deInstancia = (inst) => lineasDos.filter((l) => l.menu_instancia === inst);
+  assert.equal(deInstancia(inst1).length, 5); // base + 4 elecciones
+  assert.equal(deInstancia(inst2).length, 3); // base + primero + segundo (sin bebida ni postre)
+  assert.equal(lineasDos.filter((l) => l.nombre === 'Ensalada mixta').length, 2, 'mismo plato dos veces');
+  assert.equal(lineasDos.filter((l) => l.menu_es_base).length, 2);
+
+  // Marchas: bebida+1º envía 3 elecciones (1 bebida + 2 primeros);
+  // marchar 2º envía los dos segundos; postre, solo el de la persona 1.
+  r = await api('POST', `/pedidos/${p.id}/enviar`, { tiempos: [0, 1] }, tokenCamarero);
+  assert.equal(r.datos.enviadas, 3);
+  r = await api('POST', `/pedidos/${p.id}/marchar`, { tiempo: 2 }, tokenCamarero);
+  assert.equal(r.datos.marchadas, 2);
+  const tarjeta = (await api('GET', '/cocina', null, tokenCamarero)).datos.comandas.find((t) => t.pedido_id === p.id);
+  assert.deepEqual(tarjeta.secciones.map((s) => [s.tiempo, s.lineas.length]), [[0, 1], [1, 2], [2, 2]]);
+  assert.ok(tarjeta.lineas.every((l) => l.menu_nombre === 'Menú por dos'));
+  assert.equal(tarjeta.pendientes_envio, 1); // el flan
+
+  // Dividir: cobrar solo el menú de la persona 2 deja el otro en la cuenta.
+  const elecInst2 = deInstancia(inst2).find((l) => !l.menu_es_base);
+  r = await api('POST', `/pedidos/${p.id}/cobrar`, {
+    lineas: [{ id: elecInst2.id }], pagos: [{ metodo_pago_id: tarjetaPago.id }],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  assert.equal(r.datos.pedido.total, 1450 + 400);
+  assert.ok(r.datos.pedido.lineas.every((l) => l.menu_instancia === inst2));
+  const resto = (await api('GET', `/pedidos/${p.id}`)).datos;
+  assert.equal(resto.total, 1450 + 150);
+  assert.ok(resto.lineas.every((l) => l.menu_instancia === inst1));
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test menú por dos' });
+});
+
 test('menú: dividir y traspasar mueven la instancia entera', async () => {
   const ensalada = await productoDemo('Ensalada mixta');
   const paella = await productoDemo('Paella (ración)');
