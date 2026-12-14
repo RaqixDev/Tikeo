@@ -284,7 +284,7 @@ export default function Cocina() {
                             key={l.id}
                             role="button"
                             tabIndex={l.anulada ? -1 : 0}
-                            className={`kds-linea estado-${l.anulada ? 'anulado' : l.estado_cocina} ${ocupado === `linea-${l.id}` ? 'ocupada' : ''}`}
+                            className={`kds-linea estado-${l.anulada ? 'anulado' : l.estado_cocina} ${l.menu_nombre ? 'kds-linea-menu' : ''} ${ocupado === `linea-${l.id}` ? 'ocupada' : ''}`}
                             onClick={() => avanzarLinea(l)}
                             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); avanzarLinea(l); } }}
                             title={l.anulada ? 'Línea anulada' : `Tocar para pasar a ${ETIQUETA_ESTADO[SIGUIENTE[l.estado_cocina]] || ''}`}
@@ -292,6 +292,11 @@ export default function Cocina() {
                             <span className="kds-cant">{cantidad(l.cantidad)}×</span>
                             <span className="kds-nombre">
                               {l.nombre}
+                              {l.menu_nombre && (
+                                <span className="kds-etiqueta-menu" title={`${l.menu_nombre}${l.menu_grupo_nombre ? ` · ${l.menu_grupo_nombre}` : ''}`}>
+                                  🍽 Menú{l.menu_grupo_nombre ? ` · ${l.menu_grupo_nombre}` : ''}
+                                </span>
+                              )}
                               {l.modificadores.length > 0 && (
                                 <small>{l.modificadores.map((m) => m.nombre).join(' · ')}</small>
                               )}

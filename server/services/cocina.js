@@ -57,12 +57,15 @@ class ServicioCocina {
     const params = [];
     // Una línea servida antigua solo hace falta si su mesa sigue en cocina
     // por otra línea sin servir o sin enviar (mismo alcance de estación).
+    // La línea base de un menú nunca aparece en cocina ni bloquea la
+    // tarjeta (nace enviada/servida): fuera de la lista y de este EXISTS.
     const existeActiva = impresoraId
       ? `EXISTS (SELECT 1 FROM lineas_pedido x WHERE x.pedido_id = l.pedido_id
-           AND x.impresora_id = ?
+           AND x.impresora_id = ? AND x.menu_es_base = 0
            AND ((x.estado = 'enviado' AND x.estado_cocina != 'servido')
                 OR x.estado = 'pendiente'))`
       : `EXISTS (SELECT 1 FROM lineas_pedido x WHERE x.pedido_id = l.pedido_id
+           AND x.menu_es_base = 0
            AND ((x.estado = 'enviado' AND x.estado_cocina != 'servido')
                 OR x.estado = 'pendiente'))`;
     if (impresoraId) params.push(impresoraId);
@@ -79,6 +82,7 @@ class ServicioCocina {
        LEFT JOIN usuarios lu ON lu.id = l.usuario_id
        LEFT JOIN impresoras i ON i.id = l.impresora_id
        WHERE p.rectifica_pedido_id IS NULL
+         AND l.menu_es_base = 0
          AND (p.estado IN ('abierto', 'cobrado')
               OR (p.estado = 'anulado'
                   AND p.cerrado_en >= datetime('now', 'localtime', '-${HORAS_AVISO_ANULACION} hours')))
@@ -134,6 +138,12 @@ class ServicioCocina {
         impresora_nombre: f.impresora_nombre || 'Sin estación',
         estado: f.estado,
         estado_cocina: f.estado_cocina,
+        // Elección de un menú: para pintar «Menú» en la tarjeta. La línea
+        // base nunca llega aquí.
+        menu_instancia: f.menu_instancia,
+        menu_id: f.menu_id,
+        menu_nombre: f.menu_nombre,
+        menu_grupo_nombre: f.menu_grupo_nombre,
         anulada,
         anulado_motivo: f.anulado_motivo || (f.pedido_estado === 'anulado' ? f.pedido_anulado_motivo : null),
         usuario_nombre: f.linea_usuario_nombre,
@@ -263,6 +273,7 @@ class ServicioCocina {
     const destino = validarEstadoCocina(datos?.estado_cocina);
     const resultado = this.db.tx(() => {
       const l = this.linea(lineaId);
+      if (l.menu_es_base) throw err.conflicto('La línea base de un menú no va a cocina');
       if (l.rectifica_pedido_id) throw err.conflicto('Esa línea es de un ticket rectificativo');
       if (l.estado === 'anulado' || l.pedido_estado === 'anulado')
         throw err.conflicto('La línea está anulada');
@@ -322,7 +333,7 @@ class ServicioCocina {
       const lineas = this.db.all(
         `SELECT l.*, p.estado AS pedido_estado, p.rectifica_pedido_id
          FROM lineas_pedido l JOIN pedidos p ON p.id = l.pedido_id
-         WHERE l.pedido_id = ? AND l.estado = 'enviado'
+         WHERE l.pedido_id = ? AND l.estado = 'enviado' AND l.menu_es_base = 0
            AND p.estado IN ('abierto', 'cobrado') AND p.rectifica_pedido_id IS NULL
            ${condiciones.length ? `AND ${condiciones.join(' AND ')}` : ''}`,
         ...params

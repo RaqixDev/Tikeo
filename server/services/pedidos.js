@@ -256,11 +256,24 @@ class ServicioPedidos {
   }
 
   // Solo las líneas pendientes (no enviadas a cocina) se modifican libremente.
+  // Las líneas de un menú son inseparables y su precio/tiempo son copia del
+  // menú pedido: cantidad, precio y tiempo no se pueden cambiar (para eso
+  // se elimina el menú entero antes de enviarlo y se vuelve a pedir). Las
+  // notas de una elección sí, mientras no se haya enviado.
   modificarLinea(lineaId, datos, ctx) {
     const l = this.db.get('SELECT * FROM lineas_pedido WHERE id = ?', lineaId);
     if (!l) throw err.noEncontrado('Línea no encontrada');
     this.db.tx(() => {
       this.abierto(l.pedido_id);
+      if (l.menu_instancia) {
+        const cambia = (campo, valor) => datos[campo] !== undefined && Number(datos[campo]) !== valor;
+        if (cambia('cantidad', l.cantidad) || cambia('precio', l.precio_unitario) || cambia('tiempo', l.tiempo))
+          throw err.conflicto(
+            'Las líneas de un menú no se pueden modificar: elimina el menú entero (antes de enviarlo) y vuelve a pedirlo'
+          );
+        if (datos.notas !== undefined && (l.menu_es_base || l.estado !== 'pendiente'))
+          throw err.conflicto('Esa línea del menú ya se envió a cocina: no se pueden cambiar sus notas');
+      }
       if (l.estado !== 'pendiente') {
         if (datos.tiempo !== undefined && validarTiempo(datos.tiempo) !== l.tiempo)
           throw err.conflicto('La línea ya se envió a cocina: no se puede cambiar su tiempo');
@@ -293,12 +306,48 @@ class ServicioPedidos {
   }
 
   // Pendiente -> se borra. Enviada -> se anula (queda constancia) y requiere encargado.
+  // Menús: antes de enviar cualquier elección, eliminar cualquier línea de
+  // la instancia borra el menú entero. Con elecciones ya enviadas, una
+  // elección enviada se anula como siempre (encargado + motivo) y la base
+  // permanece con su precio; una elección aún pendiente se puede quitar
+  // sola (el precio cerrado no cambia, como «sin postre»). La línea base no
+  // se puede anular suelta mientras queden elecciones activas; sin ellas,
+  // quitarla exige encargado si el menú llegó a enviarse algo.
   eliminarLinea(lineaId, motivo, ctx) {
     const l = this.db.get('SELECT * FROM lineas_pedido WHERE id = ?', lineaId);
     if (!l) throw err.noEncontrado('Línea no encontrada');
+    let anulada = l.estado === 'enviado' && !l.menu_es_base;
     this.db.tx(() => {
       this.abierto(l.pedido_id);
-      if (l.estado === 'pendiente') this.db.run('DELETE FROM lineas_pedido WHERE id = ?', lineaId);
+      if (l.menu_instancia) {
+        const elecciones = this.db.all(
+          'SELECT * FROM lineas_pedido WHERE menu_instancia = ? AND menu_es_base = 0', l.menu_instancia
+        );
+        const algunaEnviada = elecciones.some((e) => e.enviado_en);
+        if (!algunaEnviada) {
+          // Nada ha salido a cocina: el menú entero desaparece.
+          this.db.run('DELETE FROM lineas_pedido WHERE menu_instancia = ?', l.menu_instancia);
+          anulada = false;
+        } else if (l.menu_es_base) {
+          if (elecciones.some((e) => e.estado !== 'anulado'))
+            throw err.conflicto(
+              'No se puede anular el menú mientras queden elecciones activas: anula primero las elecciones enviadas'
+            );
+          exigirRol(ctx, 'encargado', 'anular un menú ya enviado a cocina');
+          this.db.run('DELETE FROM lineas_pedido WHERE id = ?', lineaId);
+          this.auditar(ctx, 'anular_linea', 'linea', lineaId,
+            { nombre: l.nombre, cantidad: l.cantidad, motivo, menu_instancia: l.menu_instancia });
+          anulada = false;
+        } else if (l.estado === 'pendiente') {
+          this.db.run('DELETE FROM lineas_pedido WHERE id = ?', lineaId);
+        } else if (l.estado === 'enviado') {
+          exigirRol(ctx, 'encargado', 'anular productos ya enviados a cocina');
+          this.db.run("UPDATE lineas_pedido SET estado = 'anulado', anulado_motivo = ?, anulado_en = ? WHERE id = ?",
+            texto(motivo, 'motivo', { opcional: true }), ahora(), lineaId);
+          this.auditar(ctx, 'anular_linea', 'linea', lineaId,
+            { nombre: l.nombre, cantidad: l.cantidad, motivo, menu_instancia: l.menu_instancia });
+        }
+      } else if (l.estado === 'pendiente') this.db.run('DELETE FROM lineas_pedido WHERE id = ?', lineaId);
       else if (l.estado === 'enviado') {
         exigirRol(ctx, 'encargado', 'anular productos ya enviados a cocina');
         this.db.run("UPDATE lineas_pedido SET estado = 'anulado', anulado_motivo = ?, anulado_en = ? WHERE id = ?",
@@ -309,7 +358,7 @@ class ServicioPedidos {
       this.comprobarPagado(l.pedido_id);
     });
     this.notificar(l.pedido_id);
-    this.eventos.emitir('cocina', { pedido_id: l.pedido_id, linea_id: lineaId, anulada: l.estado === 'enviado' });
+    this.eventos.emitir('cocina', { pedido_id: l.pedido_id, linea_id: lineaId, anulada });
     return this.obtener(l.pedido_id);
   }
 
@@ -339,11 +388,13 @@ class ServicioPedidos {
     const marcha = !!opciones.marcha;
     const { pedido, grupos, enviadasIds } = this.db.tx(() => {
       this.abierto(id);
+      // La línea base de un menú nunca va a cocina (nace enviada/servida);
+      // se excluye expresamente para que no cuente como enviada ni pendiente.
       const pend = tiempos
         ? this.db.all(
-            `SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente'
+            `SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente' AND menu_es_base = 0
              AND tiempo IN (${tiempos.map(() => '?').join(',')})`, id, ...tiempos)
-        : this.db.all("SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente'", id);
+        : this.db.all("SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente' AND menu_es_base = 0", id);
       if (!pend.length) return { pedido: null, grupos: [], enviadasIds: [] };
       const ids = pend.map((x) => x.id);
       const marca = ahora();
@@ -410,7 +461,7 @@ class ServicioPedidos {
     const pedido = this.obtener(id);
     const tiempo = datos?.tiempo !== undefined ? validarTiempo(datos.tiempo) : null;
     const enviadas = pedido.lineas.filter(
-      (l) => l.estado === 'enviado' && l.impresora_id && (tiempo === null || (l.tiempo ?? 1) === tiempo)
+      (l) => l.estado === 'enviado' && !l.menu_es_base && l.impresora_id && (tiempo === null || (l.tiempo ?? 1) === tiempo)
     );
     if (!enviadas.length)
       return {
@@ -466,7 +517,20 @@ class ServicioPedidos {
           : this.db.run('INSERT INTO pedidos (mesa_id, comensales, usuario_id, dispositivo_id) VALUES (?,?,?,?)',
               destinoMesa, 0, ctx.usuario.id, ctx.dispositivo_id).id;
         if (lineas) {
-          for (const lid of lineas)
+          // Un menú viaja entero: seleccionar una elección (o la base)
+          // traspasa toda su instancia, incluidas elecciones anuladas.
+          const ids = new Set(lineas);
+          for (const lid of lineas) {
+            const l = this.db.get(
+              'SELECT menu_instancia FROM lineas_pedido WHERE id = ? AND pedido_id = ?', lid, id
+            );
+            if (l?.menu_instancia)
+              for (const x of this.db.all(
+                'SELECT id FROM lineas_pedido WHERE menu_instancia = ? AND pedido_id = ?',
+                l.menu_instancia, id
+              )) ids.add(x.id);
+          }
+          for (const lid of ids)
             this.db.run('UPDATE lineas_pedido SET pedido_id = ? WHERE id = ? AND pedido_id = ?', destinoId, lid, id);
         } else {
           this.db.run('UPDATE lineas_pedido SET pedido_id = ? WHERE pedido_id = ?', destinoId, id);
@@ -592,22 +656,42 @@ class ServicioPedidos {
       nombreMesa ? `Mesa ${nombreMesa} (dividida)` : `${original.nombre || 'Venta'} (dividida)`,
       original.usuario_id, ctx.dispositivo_id, original.descuento_pct, original.abierto_en
     ).id;
+    const procesadas = new Set();
     for (const sel of lineas) {
+      // Ya separada al expandir la instancia de un menú: no repetir.
+      if (procesadas.has(entero(sel.id, 'línea'))) continue;
       const l = this.db.get("SELECT * FROM lineas_pedido WHERE id = ? AND pedido_id = ? AND estado != 'anulado'", entero(sel.id, 'línea'), original.id);
       if (!l) throw err.peticion('Línea no válida para dividir');
       const cant = numero(sel.cantidad ?? l.cantidad, 'cantidad', { min: 0.001 });
       if (cant > l.cantidad + 1e-9) throw err.peticion(`Cantidad a cobrar de "${l.nombre}" mayor que la pedida`);
-      if (Math.abs(cant - l.cantidad) < 1e-9) {
+      if (l.menu_instancia) {
+        // Un menú se cobra entero: seleccionar una elección (o la base)
+        // separa toda la instancia y no admite cantidades parciales.
+        if (Math.abs(cant - l.cantidad) >= 1e-9)
+          throw err.peticion(`El menú "${l.menu_nombre || l.nombre}" no se puede partir: se cobra entero`);
+        for (const x of this.db.all(
+          'SELECT id FROM lineas_pedido WHERE menu_instancia = ? AND pedido_id = ?',
+          l.menu_instancia, original.id
+        )) {
+          procesadas.add(x.id);
+          this.db.run('UPDATE lineas_pedido SET pedido_id = ? WHERE id = ?', nuevoId, x.id);
+        }
+      } else if (Math.abs(cant - l.cantidad) < 1e-9) {
+        procesadas.add(l.id);
         this.db.run('UPDATE lineas_pedido SET pedido_id = ? WHERE id = ?', nuevoId, l.id);
       } else {
+        procesadas.add(l.id);
         this.db.run('UPDATE lineas_pedido SET cantidad = ? WHERE id = ?', l.cantidad - cant, l.id);
         this.db.run(
           `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
              notas, impresora_id, tiempo, estado, estado_cocina, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en,
-             preparando_en, listo_en, servido_en, anulado_en)
+             preparando_en, listo_en, servido_en, anulado_en,
+             menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento)
            SELECT ?, producto_id, nombre, ?, precio_unitario, impuesto_pct, modificadores_json, notas, impresora_id, tiempo, estado,
              estado_cocina, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en,
-             preparando_en, listo_en, servido_en, anulado_en FROM lineas_pedido WHERE id = ?`,
+             preparando_en, listo_en, servido_en, anulado_en,
+             menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento
+           FROM lineas_pedido WHERE id = ?`,
           nuevoId, cant, l.id
         );
       }
@@ -643,7 +727,11 @@ class ServicioPedidos {
     this.db.tx(() => {
       const p = this.abierto(id);
       if (this.db.get('SELECT 1 AS x FROM pagos WHERE pedido_id = ?', id)) throw err.conflicto('La cuenta tiene pagos a cuenta: no se puede anular');
-      const enviadas = this.db.get("SELECT COUNT(*) AS n FROM lineas_pedido WHERE pedido_id = ? AND estado = 'enviado'", id).n;
+      // La base de un menú nace «enviada» pero no ha salido nada a cocina:
+      // no cuenta para exigir encargado al anular la cuenta.
+      const enviadas = this.db.get(
+        "SELECT COUNT(*) AS n FROM lineas_pedido WHERE pedido_id = ? AND estado = 'enviado' AND menu_es_base = 0", id
+      ).n;
       if (enviadas) exigirRol(ctx, 'encargado', 'anular cuentas con productos enviados');
       if (!enviadas && !this.db.get('SELECT 1 AS x FROM lineas_pedido WHERE pedido_id = ?', id)) {
         this.db.run('DELETE FROM pedidos WHERE id = ?', id); // cuenta vacía: se borra sin más
@@ -674,10 +762,14 @@ class ServicioPedidos {
         `Devolución ${p.serie}-${p.numero}`, ctx.usuario.id, ctx.dispositivo_id, p.descuento_pct, id,
         texto(datos.motivo, 'motivo', { opcional: true }), texto(datos.motivo, 'motivo', { opcional: true })
       ).id;
+      // Se copia también la instancia de menú: el rectificativo muestra el
+      // menú entero en negativo, con elecciones y suplementos.
       this.db.run(
         `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
-           notas, tiempo, estado, estado_cocina, usuario_id, dispositivo_id, enviado_en, marchado_en, servido_en)
-         SELECT ?, producto_id, nombre, -cantidad, precio_unitario, impuesto_pct, modificadores_json, notas, tiempo, 'enviado', 'servido', ?, ?, enviado_en, marchado_en, servido_en
+           notas, tiempo, estado, estado_cocina, usuario_id, dispositivo_id, enviado_en, marchado_en, servido_en,
+           menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento)
+         SELECT ?, producto_id, nombre, -cantidad, precio_unitario, impuesto_pct, modificadores_json, notas, tiempo, 'enviado', 'servido', ?, ?, enviado_en, marchado_en, servido_en,
+           menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento
          FROM lineas_pedido WHERE pedido_id = ? AND estado != 'anulado'`,
         nid, ctx.usuario.id, ctx.dispositivo_id, id
       );

@@ -73,8 +73,14 @@ class ServicioCaja {
     const porMetodo = q(
       `SELECT metodo_nombre AS nombre, metodo_tipo AS tipo, COUNT(*) AS n, SUM(importe) AS total
        FROM pagos WHERE turno_id = ? GROUP BY metodo_nombre, metodo_tipo ORDER BY total DESC`);
+    // Menús sin doble conteo: la línea base suma como familia «Menús» por
+    // su precio cerrado; cada elección suma unidades en su familia real
+    // pero solo su suplemento (precio_unitario de la elección), igual que
+    // en por_producto y por_impuesto (base al IVA del menú, suplementos al
+    // IVA de cada plato).
     const porFamilia = q(
-      `SELECT COALESCE(f.nombre, 'Sin familia') AS nombre, SUM(l.cantidad) AS unidades,
+      `SELECT CASE WHEN l.menu_es_base = 1 THEN 'Menús' ELSE COALESCE(f.nombre, 'Sin familia') END AS nombre,
+              SUM(l.cantidad) AS unidades,
               SUM(ROUND(l.precio_unitario * l.cantidad * (1 - p.descuento_pct / 100.0))) AS total
        FROM lineas_pedido l JOIN pedidos p ON p.id = l.pedido_id
        LEFT JOIN productos pr ON pr.id = l.producto_id LEFT JOIN familias f ON f.id = pr.familia_id
