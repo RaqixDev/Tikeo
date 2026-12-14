@@ -5,6 +5,7 @@ import { Modal, useUI } from '../componentes/ui';
 import { euros, cantidad, useDatos, duracion, aCentimos, esEncargado, useEvento } from '../util';
 import Cobro, { asegurarCaja } from './Cobro';
 import { SelectorMesa } from './Sala';
+import { AsistenteMenu, agruparMenus, resumenElecciones, textoFranja } from './Menus';
 
 const NOTAS_RAPIDAS = ['Para compartir', 'Sin sal', 'Poco hecho', 'Muy hecho', 'Alergia', 'Para llevar', 'Templado', 'Rápido'];
 
@@ -22,8 +23,12 @@ export default function Pedido({ pedidoId }) {
   const ui = useUI();
   const [pedido, recargar, errorCarga, setPedido] = useDatos(() => get(`/pedidos/${pedidoId}`), [pedidoId], []);
   const [familiaId, setFamiliaId] = useState(null);
+  const [modoMenus, setModoMenus] = useState(false); // la carta enseña menús en vez de productos
+  const [menusLista, setMenusLista] = useState(null); // menús frescos de GET /menus
   const [busqueda, setBusqueda] = useState('');
-  const [seleccion, setSeleccion] = useState(null); // id de línea
+  const [seleccion, setSeleccion] = useState(null); // id de línea (suelta o elección de menú)
+  const [menuSel, setMenuSel] = useState(null); // instancia de menú seleccionada
+  const [menusAbiertos, setMenusAbiertos] = useState(() => new Set()); // instancias desplegadas
   const [modal, setModal] = useState(null);
   const [multiplicador, setMultiplicador] = useState(1);
   const [modoAgotado, setModoAgotado] = useState(false); // modo 86: tocar un producto lo marca/desmarca agotado
@@ -58,6 +63,14 @@ export default function Pedido({ pedidoId }) {
   if (!pedido) return <div className="cargando">Cargando cuenta…</div>;
 
   const lineaSel = pedido.lineas.find((l) => l.id === seleccion);
+  // Menús pedidos: cada instancia es un grupo inseparable en la comanda.
+  const gruposMenu = agruparMenus(pedido.lineas);
+  const grupoSel = menuSel ? gruposMenu.get(menuSel) : null;
+  const alternarMenuAbierto = (instancia) => setMenusAbiertos((s) => {
+    const n = new Set(s);
+    if (n.has(instancia)) n.delete(instancia); else n.add(instancia);
+    return n;
+  });
   const pendientes = pedido.lineas.filter((l) => l.estado === 'pendiente');
   const activas = pedido.lineas.filter((l) => l.estado !== 'anulado');
   const pendientesPorTiempo = TIEMPOS.map((t) => pendientes.filter((l) => (l.tiempo ?? 1) === t.valor).length);
@@ -87,7 +100,7 @@ export default function Pedido({ pedidoId }) {
     const tiempoEfectivo = tiempoSel ?? familias.find((f) => f.id === producto.familia_id)?.tiempo_defecto ?? 1;
     // Si ya hay una línea pendiente idéntica en el mismo tiempo, se suma cantidad
     const igual = !mods.length && !notas && !producto.precio_libre &&
-      pedido.lineas.find((l) => l.estado === 'pendiente' && l.producto_id === producto.id && l.tiempo === tiempoEfectivo && !l.modificadores.length && !l.notas);
+      pedido.lineas.find((l) => l.estado === 'pendiente' && !l.menu_instancia && l.producto_id === producto.id && l.tiempo === tiempoEfectivo && !l.modificadores.length && !l.notas);
     const r = await ejecutar(() => igual
       ? patch(`/pedidos/${pedido.id}/lineas/${igual.id}`, { cantidad: igual.cantidad + cant })
       : post(`/pedidos/${pedido.id}/lineas`, {
@@ -133,8 +146,69 @@ export default function Pedido({ pedidoId }) {
     ejecutar(() => patch(`/pedidos/${pedido.id}/lineas/${l.id}`, { cantidad: nueva }));
   };
 
+  // ---- Menús del día ----
+  const abrirMenus = async () => {
+    setModoMenus(true);
+    setBusqueda('');
+    setMenusLista(null);
+    try {
+      setMenusLista(await get('/menus'));
+    } catch (e) {
+      ui.error(e);
+      setMenusLista(catalogo.menus || []);
+    }
+  };
+
+  const pulsarMenu = async (menu) => {
+    if (menu.disponible_ahora) return setModal({ tipo: 'menu', menu, forzar: false });
+    // Fuera de franja solo lo ve (y lo puede forzar) un encargado.
+    if (!esEncargado(usuario)) return;
+    const ok = await ui.confirmar(
+      `«${menu.nombre}» no se ofrece ahora (franja: ${textoFranja(menu)}). ¿Forzarlo como encargado? Quedará registrado en auditoría.`,
+      { titulo: 'Menú fuera de franja', si: 'Forzar menú' },
+    );
+    if (ok) setModal({ tipo: 'menu', menu, forzar: true });
+  };
+
+  const menuAnadido = (r) => {
+    setModal(null);
+    setPedido(r);
+    setSeleccion(null);
+    setMenuSel(r.menu_instancia || null);
+    ui.aviso('Menú añadido a la cuenta', 'ok');
+    setTimeout(() => listaRef.current?.scrollTo({ top: 1e6, behavior: 'smooth' }), 30);
+  };
+
+  // Quitar el menú entero: solo antes de enviar cualquier elección (o,
+  // si ya no queda ninguna elección activa, un encargado puede quitar
+  // la base que quedaba). Con elecciones enviadas no se puede: se anula
+  // elección a elección.
+  const quitarMenuEntero = async (grupo) => {
+    if (!grupo?.base) return;
+    if (grupo.algunaEnviada && grupo.elecciones.some((l) => l.estado !== 'anulado'))
+      return ui.aviso('El menú ya tiene elecciones enviadas: anula cada elección enviada (encargado y motivo)', 'error');
+    let motivo = '';
+    if (grupo.algunaEnviada) {
+      if (!esEncargado(usuario)) return ui.aviso('Solo un encargado puede quitar un menú ya enviado', 'error');
+      motivo = await ui.pedirTexto({ titulo: `Quitar ${grupo.nombre}`, mensaje: 'Motivo:', sugerencias: ['Error del camarero', 'Cliente cancela', 'Invitación'] });
+      if (motivo === undefined) return;
+    } else if (!(await ui.confirmar(`¿Quitar el menú entero «${grupo.nombre}» de la cuenta?`, { si: 'Quitar menú', peligro: true }))) return;
+    await ejecutar(() => del(`/pedidos/${pedido.id}/lineas/${grupo.base.id}?motivo=${encodeURIComponent(motivo)}`));
+    setSeleccion(null);
+    setMenuSel(null);
+  };
+
   const eliminarLinea = async (l) => {
     let motivo = '';
+    if (l.menu_instancia) {
+      const grupo = gruposMenu.get(l.menu_instancia);
+      if (l.estado === 'pendiente' && grupo && !grupo.algunaEnviada) {
+        // Nada enviado todavía: quitar una elección quita el menú entero.
+        if (!(await ui.confirmar(`Todavía no se ha enviado nada: se quitará el menú entero «${grupo.nombre}». ¿Seguir?`, { si: 'Quitar menú', peligro: true }))) return;
+      } else if (l.estado === 'pendiente') {
+        if (!(await ui.confirmar(`¿Quitar «${l.nombre}» del menú? El precio cerrado no cambia (como «sin ${l.menu_grupo_nombre?.toLowerCase() || 'elección'}»).`, { si: 'Quitar elección', peligro: true }))) return;
+      }
+    }
     if (l.estado === 'enviado') {
       if (!esEncargado(usuario)) return ui.aviso('Ya está en cocina: solo un encargado puede anularlo', 'error');
       motivo = await ui.pedirTexto({ titulo: `Anular ${l.nombre}`, mensaje: 'Ya se envió a cocina. Motivo de la anulación:', sugerencias: ['Error del camarero', 'Cliente cancela', 'Invitación', 'Producto agotado'] });
@@ -142,6 +216,7 @@ export default function Pedido({ pedidoId }) {
     }
     await ejecutar(() => del(`/pedidos/${pedido.id}/lineas/${l.id}?motivo=${encodeURIComponent(motivo)}`));
     setSeleccion(null);
+    if (l.menu_instancia && !gruposMenu.get(l.menu_instancia)?.algunaEnviada) setMenuSel(null);
   };
 
   const notaLinea = async (l) => {
@@ -291,19 +366,35 @@ export default function Pedido({ pedidoId }) {
         </div>
 
         <div className="ticket-lineas" ref={listaRef}>
-          {pedido.lineas.length === 0 && <div className="vacio">Toca un producto para añadirlo</div>}
+          {pedido.lineas.length === 0 && <div className="vacio">Toca un producto o un menú para añadirlo</div>}
           {TIEMPOS.map((t) => {
-            const delTiempo = pedido.lineas.filter((l) => (l.tiempo ?? 1) === t.valor);
-            if (!delTiempo.length) return null;
-            const pend = delTiempo.filter((l) => l.estado === 'pendiente').length;
+            // Líneas sueltas de este tiempo + grupos de menú anclados en él
+            // (el menú se pinta una sola vez, como grupo inseparable).
+            const sueltas = pedido.lineas.filter((l) => !l.menu_instancia && (l.tiempo ?? 1) === t.valor);
+            const menusDelTiempo = [...gruposMenu.values()].filter((g) => g.tiempo === t.valor);
+            if (!sueltas.length && !menusDelTiempo.length) return null;
+            const pend = sueltas.filter((l) => l.estado === 'pendiente').length
+              + menusDelTiempo.reduce((s, g) => s + g.pendientes, 0);
+            const items = [
+              ...sueltas.map((l) => ({ clave: `l${l.id}`, orden: l.id, linea: l })),
+              ...menusDelTiempo.map((g) => ({ clave: `m${g.instancia}`, orden: g.orden, grupo: g })),
+            ].sort((a, b) => a.orden - b.orden);
             return (
               <div key={t.valor} className="grupo-tiempo">
                 <div className="grupo-tiempo-cab">
                   <span>{t.etiqueta}</span>
                   {pend > 0 && <span className="grupo-tiempo-pend">{pend} sin enviar</span>}
                 </div>
-                {delTiempo.map((l) => (
-            <div key={l.id} className={`linea linea-${l.estado} ${seleccion === l.id ? 'sel' : ''}`} onClick={() => setSeleccion(seleccion === l.id ? null : l.id)}>
+                {items.map(({ clave, linea: l, grupo: g }) => (g ? (
+                  <GrupoMenuLinea key={clave} grupo={g}
+                    abierto={menusAbiertos.has(g.instancia)}
+                    seleccionado={menuSel === g.instancia}
+                    seleccion={seleccion}
+                    onCabecera={() => { setMenuSel(g.instancia); setSeleccion(null); alternarMenuAbierto(g.instancia); }}
+                    onEleccion={(e) => { setMenuSel(g.instancia); setSeleccion(seleccion === e.id ? null : e.id); }} />
+                ) : (
+            <div key={clave} className={`linea linea-${l.estado} ${seleccion === l.id ? 'sel' : ''}`}
+              onClick={() => { setMenuSel(null); setSeleccion(seleccion === l.id ? null : l.id); }}>
               <span className="linea-cant">{cantidad(l.cantidad)}</span>
               <span className="linea-nombre">
                 {l.nombre}
@@ -314,13 +405,13 @@ export default function Pedido({ pedidoId }) {
               <span className="linea-importe">{euros(Math.round(l.precio_unitario * l.cantidad))}</span>
               <span className="linea-estado" title={l.estado}>{l.estado === 'enviado' ? '✓' : l.estado === 'pendiente' ? '•' : ''}</span>
             </div>
-                ))}
+                )))}
               </div>
             );
           })}
         </div>
 
-        {lineaSel && lineaSel.estado !== 'anulado' && (
+        {lineaSel && lineaSel.estado !== 'anulado' && !lineaSel.menu_instancia && (
           <div className="linea-acciones">
             <button className="btn" onClick={() => cambiarCantidad(lineaSel, -1)}>−</button>
             <button className="btn" onClick={() => cambiarCantidad(lineaSel, 1)}>＋</button>
@@ -338,6 +429,39 @@ export default function Pedido({ pedidoId }) {
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {lineaSel && lineaSel.menu_instancia && lineaSel.estado !== 'anulado' && (
+          <div className="linea-acciones linea-acciones-menu">
+            <span className="menu-acciones-titulo">
+              {lineaSel.menu_grupo_nombre ? `${lineaSel.menu_grupo_nombre}: ` : ''}{lineaSel.nombre}
+              <small>Elección de menú: no se cambia cantidad, precio ni tiempo</small>
+            </span>
+            {lineaSel.estado === 'pendiente' && <button className="btn" onClick={() => notaLinea(lineaSel)}>✎ Nota</button>}
+            <button className="btn btn-peligro" onClick={() => eliminarLinea(lineaSel)}>
+              {lineaSel.estado === 'pendiente'
+                ? (grupoSel && !grupoSel.algunaEnviada ? '🗑 Quitar menú entero' : '🗑 Quitar elección')
+                : 'Anular elección'}
+            </button>
+          </div>
+        )}
+
+        {!lineaSel && grupoSel && grupoSel.activas.length > 0 && (
+          <div className="linea-acciones linea-acciones-menu">
+            <span className="menu-acciones-titulo">
+              {grupoSel.nombre} · {euros(grupoSel.total)}
+              <small>{grupoSel.pendientes ? `${grupoSel.pendientes} elección(es) sin enviar` : 'Todo enviado'}</small>
+            </span>
+            <button className="btn" onClick={() => alternarMenuAbierto(grupoSel.instancia)}>
+              {menusAbiertos.has(grupoSel.instancia) ? '▾ Plegar' : '▸ Ver elecciones'}
+            </button>
+            <button className="btn btn-peligro"
+              disabled={grupoSel.algunaEnviada && grupoSel.elecciones.some((l) => l.estado !== 'anulado')}
+              title={grupoSel.algunaEnviada ? 'Ya hay elecciones enviadas: anúlalas una a una' : 'Quitar el menú entero de la cuenta'}
+              onClick={() => quitarMenuEntero(grupoSel)}>
+              🗑 Quitar menú entero
+            </button>
           </div>
         )}
 
@@ -392,13 +516,20 @@ export default function Pedido({ pedidoId }) {
           </div>
         </div>
         <div className="familias">
+          <button className={`familia familia-menus ${modoMenus && !busqueda ? 'activa' : ''}`}
+            onClick={abrirMenus} title="Menús del día: precio cerrado con elecciones">
+            🍽 Menús
+          </button>
           {familias.map((f) => (
-            <button key={f.id} className={`familia ${f.id === familia?.id && !busqueda ? 'activa' : ''}`}
-              style={{ '--color': f.color }} onClick={() => { setFamiliaId(f.id); setBusqueda(''); }}>
+            <button key={f.id} className={`familia ${f.id === familia?.id && !busqueda && !modoMenus ? 'activa' : ''}`}
+              style={{ '--color': f.color }} onClick={() => { setFamiliaId(f.id); setBusqueda(''); setModoMenus(false); }}>
               {f.nombre}
             </button>
           ))}
         </div>
+        {modoMenus && !busqueda ? (
+          <PanelMenus menus={menusLista} usuario={usuario} onPulsar={pulsarMenu} />
+        ) : (<>
         <div className="selector-tiempos" aria-label="Tiempo en el que se añade el producto">
           <span className="selector-tiempos-titulo">Tiempo:</span>
           <button className={`btn btn-tiempo ${tiempoSel === null ? 'activo' : ''}`} disabled={modoAgotado}
@@ -426,8 +557,13 @@ export default function Pedido({ pedidoId }) {
           ))}
           {productos.length === 0 && <div className="vacio">No hay productos{busqueda ? ' que coincidan' : ' en esta familia'}</div>}
         </div>
+        </>)}
       </section>
 
+      {modal?.tipo === 'menu' && (
+        <AsistenteMenu menu={modal.menu} forzar={modal.forzar} pedidoId={pedido.id}
+          onCerrar={() => setModal(null)} onAnadido={menuAnadido} />
+      )}
       {modal?.tipo === 'modificadores' && (
         <ModalModificadores producto={modal.producto} onCerrar={() => setModal(null)}
           onAceptar={(mods, notas) => { setModal(null); anadir(modal.producto, mods, notas, modal.precio); }} />
@@ -502,6 +638,99 @@ function useEventoPedido(pedidoId, versionActual, recargar, alCerrar) {
   });
 }
 
+// Un menú pedido en la comanda: una sola línea de grupo desplegable con
+// el precio cerrado + suplementos; al desplegar, cada elección con su
+// estado (pendiente/enviado/anulado). Nunca salen base y elecciones
+// como líneas sueltas.
+function GrupoMenuLinea({ grupo, abierto, seleccionado, seleccion, onCabecera, onEleccion }) {
+  const todoAnulado = grupo.activas.length === 0;
+  const estadoIcono = todoAnulado ? '' : grupo.pendientes ? '•' : '✓';
+  return (
+    <div className={`grupo-menu ${seleccionado ? 'sel' : ''} ${todoAnulado ? 'anulado' : ''}`}>
+      <div className="linea linea-menu" onClick={onCabecera} role="button" aria-expanded={abierto}
+        title={abierto ? 'Plegar elecciones' : 'Ver elecciones del menú'}>
+        <span className="linea-cant">🍽</span>
+        <span className="linea-nombre">
+          {grupo.nombre} <span className="etiqueta etiqueta-menu">Menú</span>
+          <small>{resumenElecciones(grupo)}</small>
+          {grupo.pendientes > 0 && <small className="menu-pendientes">{grupo.pendientes} elección(es) sin enviar</small>}
+          {todoAnulado && <small>Menú anulado</small>}
+        </span>
+        <span className="linea-importe">{euros(grupo.total)}</span>
+        <span className="linea-estado menu-estado">{estadoIcono}<span className="menu-chevron">{abierto ? '▾' : '▸'}</span></span>
+      </div>
+      {abierto && (
+        <div className="menu-elecciones">
+          {grupo.base && grupo.base.estado !== 'anulado' && (
+            <div className="menu-eleccion menu-eleccion-base">
+              <span className="menu-eleccion-grupo">Precio cerrado</span>
+              <span className="menu-eleccion-nombre">{grupo.nombre}</span>
+              <span className="menu-eleccion-importe">{euros(grupo.base.precio_unitario)}</span>
+              <span className="menu-eleccion-estado" />
+            </div>
+          )}
+          {grupo.elecciones.map((l) => (
+            <div key={l.id}
+              className={`menu-eleccion linea-${l.estado} ${seleccion === l.id ? 'sel' : ''}`}
+              onClick={() => l.estado !== 'anulado' && onEleccion(l)}>
+              <span className="menu-eleccion-grupo">{l.menu_grupo_nombre || etiquetaTiempo(l.tiempo ?? 1)}</span>
+              <span className="menu-eleccion-nombre">
+                {l.nombre}
+                {l.notas && <small className="linea-nota">✎ {l.notas}</small>}
+                {l.estado === 'anulado' && <small>Anulado{l.anulado_motivo ? `: ${l.anulado_motivo}` : ''}</small>}
+              </span>
+              <span className="menu-eleccion-importe">{l.precio_unitario ? `+${euros(l.precio_unitario)}` : ''}</span>
+              <span className={`menu-eleccion-estado estado-${l.estado}`}>
+                {l.estado === 'pendiente' ? '• Pendiente' : l.estado === 'enviado' ? '✓ Enviado' : 'Anulado'}
+              </span>
+            </div>
+          ))}
+          {grupo.elecciones.length === 0 && <div className="menu-eleccion"><span className="menu-eleccion-nombre texto-suave">Sin elecciones</span></div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Panel de menús en la carta: el camarero solo ve los que se ofrecen
+// ahora; el encargado ve también los de fuera de franja, marcados, y
+// puede forzarlos (con confirmación y auditoría).
+function PanelMenus({ menus, usuario, onPulsar }) {
+  if (!menus) return <div className="vacio panel-menus-vacio">Cargando menús…</div>;
+  const encargado = esEncargado(usuario);
+  const visibles = encargado ? menus : menus.filter((m) => m.disponible_ahora);
+  if (!visibles.length) {
+    return (
+      <div className="vacio panel-menus-vacio">
+        <div className="panel-menus-vacio-icono">🍽</div>
+        {menus.length
+          ? 'Ahora no se ofrece ningún menú (fuera de su franja horaria).'
+          : 'No hay menús configurados. Un encargado puede crearlos en Gestión → Menús.'}
+      </div>
+    );
+  }
+  return (
+    <div className="panel-menus">
+      {visibles.map((m) => (
+        <button key={m.id} className={`tarjeta-menu ${m.disponible_ahora ? '' : 'fuera-franja'}`} onClick={() => onPulsar(m)}>
+          <span className="tarjeta-menu-cab">
+            <span className="tarjeta-menu-nombre">🍽 {m.nombre}</span>
+            <span className="tarjeta-menu-precio">{euros(m.precio)}</span>
+          </span>
+          <span className="tarjeta-menu-grupos">
+            {(m.grupos || []).map((g) => g.nombre).join(' · ') || 'Sin grupos'}
+          </span>
+          <span className="tarjeta-menu-franja">
+            {m.disponible_ahora
+              ? `Se ofrece ahora · ${textoFranja(m)}`
+              : `⚠ Fuera de franja (${textoFranja(m)}) · tocar para forzar como encargado`}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function ModalModificadores({ producto, onAceptar, onCerrar }) {
   const { catalogo } = useApp();
   const grupos = catalogo.grupos_modificadores.filter((g) => producto.grupos_modificadores.includes(g.id));
@@ -553,38 +782,67 @@ function ModalModificadores({ producto, onAceptar, onCerrar }) {
   );
 }
 
-// Selección de líneas y cantidades (dividir cuenta / traspasar)
+// Selección de líneas y cantidades (dividir cuenta / traspasar).
+// Un menú es una sola unidad: elegirlo (por su grupo) lo mueve/cobra
+// entero con su total (base + suplementos); no hay cantidades parciales.
 function ModalSeleccionLineas({ pedido, titulo, boton, soloEnteras, onAceptar, onCerrar }) {
-  const lineas = pedido.lineas.filter((l) => l.estado !== 'anulado');
+  const sueltas = pedido.lineas.filter((l) => !l.menu_instancia && l.estado !== 'anulado');
+  const menus = [...agruparMenus(pedido.lineas).values()].filter((g) => g.activas.length);
+  const items = [
+    ...sueltas.map((l) => ({ clave: `l${l.id}`, orden: l.id, linea: l })),
+    ...menus.map((g) => ({ clave: `m${g.instancia}`, orden: g.orden, grupo: g })),
+  ].sort((a, b) => a.orden - b.orden);
   const [cant, setCant] = useState({});
-  const ajustar = (l, d) => setCant((c) => ({ ...c, [l.id]: Math.max(0, Math.min(l.cantidad, (c[l.id] || 0) + d)) }));
-  const elegidas = lineas.filter((l) => cant[l.id] > 0);
-  const total = elegidas.reduce((s, l) => s + Math.round(l.precio_unitario * cant[l.id] * (1 - pedido.descuento_pct / 100)), 0);
+  const ajustar = (l, d) => setCant((c) => ({ ...c, [`l${l.id}`]: Math.max(0, Math.min(l.cantidad, (c[`l${l.id}`] || 0) + d)) }));
+  const alternar = (clave, cantidadEntera) => setCant((c) => ({ ...c, [clave]: c[clave] ? 0 : cantidadEntera }));
+  const elegidos = items.filter((it) => cant[it.clave] > 0);
+  // Mismo redondeo que el servidor al separar: descuento sobre el subtotal.
+  const subtotal = elegidos.reduce((s, it) => s + (it.grupo
+    ? it.grupo.total
+    : Math.round(it.linea.precio_unitario * cant[it.clave])), 0);
+  const total = subtotal - Math.round((subtotal * pedido.descuento_pct) / 100);
+  const aceptar = () => onAceptar(elegidos.map((it) => (it.grupo
+    // Basta mandar una línea activa de la instancia: el servidor mueve
+    // el menú entero. Se prefiere la base; si estuviera anulada, una
+    // elección activa.
+    ? { id: (it.grupo.base?.estado !== 'anulado' ? it.grupo.base : it.grupo.activas[0]).id, cantidad: 1 }
+    : { id: it.linea.id, cantidad: cant[it.clave] })), total);
   return (
     <Modal titulo={titulo} onCerrar={onCerrar} ancho={640}
       pie={<>
-        <span className="pie-total">{soloEnteras ? `${elegidas.length} productos` : euros(total)}</span>
-        <button className="btn" onClick={() => setCant(Object.fromEntries(lineas.map((l) => [l.id, l.cantidad])))}>Todo</button>
-        <button className="btn btn-primario" disabled={!elegidas.length}
-          onClick={() => onAceptar(elegidas.map((l) => ({ id: l.id, cantidad: cant[l.id] })), total)}>{boton}</button>
+        <span className="pie-total">{soloEnteras ? `${elegidos.length} productos` : euros(total)}</span>
+        <button className="btn" onClick={() => setCant(Object.fromEntries(items.map((it) => [it.clave, it.grupo ? 1 : it.linea.cantidad])))}>Todo</button>
+        <button className="btn btn-primario" disabled={!elegidos.length} onClick={aceptar}>{boton}</button>
       </>}>
       <div className="lista-seleccion">
-        {lineas.map((l) => (
-          <div key={l.id} className={`fila-sel ${cant[l.id] ? 'activa' : ''}`}>
+        {items.map(({ clave, linea: l, grupo: g }) => (g ? (
+          <div key={clave} className={`fila-sel fila-sel-menu ${cant[clave] ? 'activa' : ''}`}>
+            <span className="fila-sel-nombre">
+              🍽 {g.nombre} <span className="etiqueta etiqueta-menu">Menú entero</span>
+              <small>{resumenElecciones(g)}</small>
+              <small>{euros(g.total)} · se {soloEnteras ? 'traspasa' : 'cobra'} entero, no se puede partir</small>
+            </span>
+            <button className={`btn ${cant[clave] ? 'btn-primario' : ''}`} onClick={() => alternar(clave, 1)}>
+              {cant[clave] ? '✓ Elegido' : 'Elegir'}
+            </button>
+          </div>
+        ) : (
+          <div key={clave} className={`fila-sel ${cant[clave] ? 'activa' : ''}`}>
             <span className="fila-sel-nombre">{l.nombre}<small>{cantidad(l.cantidad)} × {euros(l.precio_unitario)}</small></span>
             {soloEnteras ? (
-              <button className={`btn ${cant[l.id] ? 'btn-primario' : ''}`} onClick={() => setCant((c) => ({ ...c, [l.id]: c[l.id] ? 0 : l.cantidad }))}>
-                {cant[l.id] ? '✓ Elegido' : 'Elegir'}
+              <button className={`btn ${cant[clave] ? 'btn-primario' : ''}`} onClick={() => alternar(clave, l.cantidad)}>
+                {cant[clave] ? '✓ Elegido' : 'Elegir'}
               </button>
             ) : (
               <span className="paso">
                 <button className="btn" onClick={() => ajustar(l, -1)}>−</button>
-                <b>{cantidad(cant[l.id] || 0)}</b>
+                <b>{cantidad(cant[clave] || 0)}</b>
                 <button className="btn" onClick={() => ajustar(l, 1)}>＋</button>
               </span>
             )}
           </div>
-        ))}
+        )))}
+        {items.length === 0 && <div className="vacio">No hay productos que elegir</div>}
       </div>
     </Modal>
   );
