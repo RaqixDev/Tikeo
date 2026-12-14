@@ -307,6 +307,11 @@ export default function Cocina() {
                             <span className="kds-cant">{cantidad(l.cantidad)}×</span>
                             <span className="kds-nombre">
                               {l.nombre}
+                              {l.cambio && (
+                                <small className="kds-cambio">
+                                  ↔ Cambio: era {l.cambio.de_nombre}
+                                </small>
+                              )}
                               {l.modificadores.length > 0 && (
                                 <small>{l.modificadores.map((m) => m.nombre).join(' · ')}</small>
                               )}
