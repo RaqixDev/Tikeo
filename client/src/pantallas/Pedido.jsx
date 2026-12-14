@@ -163,18 +163,21 @@ export default function Pedido({ pedidoId }) {
     // El selector ×1..×5 también manda en menús: ×2 compone dos menús a
     // la vez, tecleando dos elecciones en cada sección.
     const cantidad = multiplicador;
-    if (menu.disponible_ahora) { setMultiplicador(1); return setModal({ tipo: 'menu', menu, cantidad, forzar: false }); }
+    // No se resetea el ×N al abrir: si se cancela el asistente, el ×N
+    // sigue puesto para reintentar. Se resetea al añadir los menús.
+    if (menu.disponible_ahora) { return setModal({ tipo: 'menu', menu, cantidad, forzar: false }); }
     // Fuera de franja solo lo ve (y lo puede forzar) un encargado.
     if (!esEncargado(usuario)) return;
     const ok = await ui.confirmar(
       `«${menu.nombre}» no se ofrece ahora (franja: ${textoFranja(menu)}). ¿Forzarlo como encargado? Quedará registrado en auditoría.`,
       { titulo: 'Menú fuera de franja', si: 'Forzar menú' },
     );
-    if (ok) { setMultiplicador(1); setModal({ tipo: 'menu', menu, cantidad, forzar: true }); }
+    if (ok) { setModal({ tipo: 'menu', menu, cantidad, forzar: true }); }
   };
 
   const menuAnadido = (r) => {
     setModal(null);
+    setMultiplicador(1);
     setPedido(r);
     setSeleccion(null);
     setMenuSel(r.menu_instancia || null);

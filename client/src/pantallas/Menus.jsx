@@ -77,9 +77,13 @@ export function resumenElecciones(grupo) {
 // Si el servidor rechaza al confirmar (p. ej. un plato se agotó mientras
 // se componía), el asistente sigue abierto con las elecciones intactas y
 // el error a la vista, refrescando la disponibilidad de los platos.
-export function AsistenteMenu({ menu: menuInicial, cantidad = 1, forzar = false, pedidoId, onCerrar, onAnadido }) {
+export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1, forzar = false, pedidoId, onCerrar, onAnadido }) {
   const ui = useUI();
   const [menu, setMenu] = useState(menuInicial);
+  // Cantidad de menús a componer: viene del selector ×N de la pantalla de
+  // pedido, pero también se puede cambiar aquí dentro sin salir, así el
+  // asistente nunca depende de en qué orden se tecleó el ×N fuera.
+  const [cantidad, setCantidad] = useState(() => Math.min(5, Math.max(1, cantidadInicial || 1)));
   const [paso, setPaso] = useState(0); // 0..grupos.length-1 elecciones; grupos.length = resumen
   const [elecciones, setElecciones] = useState({}); // grupo_id -> [producto_id|null, ...] en orden tecleado
   const [notas, setNotas] = useState({}); // `${grupo_id}:${persona}` -> texto
@@ -122,6 +126,26 @@ export function AsistenteMenu({ menu: menuInicial, cantidad = 1, forzar = false,
       return copia;
     });
     setError('');
+  };
+
+  // Cambiar cuántos menús se componen sin salir del asistente: conserva
+  // las elecciones ya tecleadas que quepan en la nueva cantidad (y sus
+  // notas), descarta las que sobren al bajar y, si al subir falta alguna
+  // sección obligatoria, salta a la primera incompleta.
+  const cambiarCantidad = (n) => {
+    if (enviando || n === cantidad) return;
+    setCantidad(n);
+    setElecciones((e) => Object.fromEntries(
+      Object.entries(e).map(([gid, lista]) => [gid, lista.slice(0, n)]),
+    ));
+    setNotas((x) => Object.fromEntries(
+      Object.entries(x).filter(([clave]) => Number(clave.split(':')[1]) < n),
+    ));
+    setError('');
+    if (enResumen) {
+      const incompleto = grupos.findIndex((g) => g.obligatorio && listaDe(g).length < n);
+      if (incompleto >= 0) setPaso(incompleto);
+    }
   };
 
   const notaEleccion = async (g, i) => {
@@ -211,6 +235,26 @@ export function AsistenteMenu({ menu: menuInicial, cantidad = 1, forzar = false,
         </div>
       )}
       {error && <div className="menu-error" role="alert">⚠ {error} Revisa las elecciones: no se ha añadido nada.</div>}
+
+      <div className="menu-cantidad" aria-label="Cantidad de menús">
+        <span className="menu-cantidad-titulo">¿Cuántos menús?</span>
+        <div className="menu-cantidad-opciones">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <button
+              key={n}
+              className={`btn btn-mult ${cantidad === n ? 'activo' : ''}`}
+              aria-pressed={cantidad === n}
+              disabled={enviando}
+              onClick={() => cambiarCantidad(n)}
+            >×{n}</button>
+          ))}
+        </div>
+        <span className="menu-cantidad-ayuda">
+          {cantidad > 1
+            ? `En cada sección hay que teclear ${cantidad} elecciones`
+            : 'Toca ×2..×5 si son varias personas'}
+        </span>
+      </div>
 
       <div className="menu-progreso" aria-label="Pasos del menú">
         {grupos.map((g, i) => {
