@@ -321,6 +321,9 @@ async function crearServidor({
   // Cualquier usuario autenticado puede ver la pantalla y avanzar estados:
   // cocinar no requiere ser encargado.
   api.get('/cocina', (req, res) => res.json(cocina.listar(req.query)));
+  // Grupo visual de la tarjeta («2× Croquetas»): varias líneas a la vez.
+  api.post('/cocina/lineas/estado', (req, res) =>
+    res.json(cocina.cambiarEstadoLineas(req.body || {}, req.ctx)));
   api.post('/cocina/lineas/:id/estado', (req, res) =>
     res.json(cocina.cambiarEstadoLinea(entero(req.params.id, 'id'), req.body || {}, req.ctx)));
   api.post('/cocina/tarjeta/estado', (req, res) => res.json(cocina.cambiarEstadoTarjeta(req.body || {}, req.ctx)));
