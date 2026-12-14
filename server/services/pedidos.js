@@ -1,5 +1,5 @@
 const { err, entero, numero, texto, ahora, validarTiempo, NOMBRES_TIEMPO } = require('../util');
-const { textoTicket, textoComanda } = require('./impresion');
+const { textoTicket, textoComanda, textoCambio } = require('./impresion');
 
 const ROLES = { camarero: 1, encargado: 2, admin: 3 };
 const tieneRol = (ctx, rol) => ROLES[ctx.usuario.rol] >= ROLES[rol];
@@ -362,6 +362,365 @@ class ServicioPedidos {
     return this.obtener(l.pedido_id);
   }
 
+  // ---------- Cambiar un plato ya enviado a cocina ----------
+  //
+  // Caso real: 4 menús enviados, un cliente cambia su postre antes de que
+  // se lo sirvan. Se cambia UNA unidad (si la línea o el grupo visual de
+  // cocina trae varias iguales, las demás no se tocan): la línea se parte
+  // si hace falta y la unidad cambiada entra en cocina como pendiente, con
+  // aviso «Cambio: Flan → Tarta» en la tarjeta y comanda CAMBIO impresa.
+  // Sustitutos: en un menú, solo platos del mismo grupo (manda el
+  // suplemento; el precio cerrado no se toca); en carta, solo de la misma
+  // familia, al precio actual. Pendiente/en preparación puede el camarero;
+  // listo exige encargado y confirmación expresa (cocina ya lo hizo);
+  // servido o anulado no se cambia.
+
+  lineaDePedido(pedidoId, lineaId) {
+    const l = this.db.get(
+      'SELECT * FROM lineas_pedido WHERE id = ? AND pedido_id = ?', lineaId, pedidoId
+    );
+    if (!l) throw err.noEncontrado('Línea no encontrada en este pedido');
+    return l;
+  }
+
+  // Motivo por el que una línea no se puede cambiar, o null si sí se puede
+  // (sin mirar el rol: eso lo decide quien llama según el estado).
+  motivoNoCambiable(l) {
+    if (l.menu_es_base) return 'La línea base de un menú no es un plato: cambia una de sus elecciones';
+    if (l.estado === 'anulado') return 'La línea está anulada: no se puede cambiar';
+    if (l.estado !== 'enviado') return 'La línea aún no se ha enviado a cocina';
+    if (l.estado_cocina === 'servido')
+      return 'El plato ya está servido: no se puede cambiar, hay que anularlo y añadir el nuevo';
+    return null;
+  }
+
+  // Grupo del menú del que salió una elección. Las líneas anteriores a la
+  // migración v7 no traen menu_grupo_id: se busca por menú + nombre del
+  // grupo + tiempo, que es la copia que sí guardaban.
+  grupoMenuDeLinea(l) {
+    if (!l.menu_instancia || l.menu_es_base) return null;
+    if (l.menu_grupo_id) {
+      const g = this.db.get('SELECT * FROM menu_grupos WHERE id = ?', l.menu_grupo_id);
+      if (g) return g;
+    }
+    if (!l.menu_id) return null;
+    return this.db.get(
+      `SELECT * FROM menu_grupos WHERE menu_id = ? AND nombre = ? AND tiempo = ?
+       ORDER BY orden, id LIMIT 1`,
+      l.menu_id, l.menu_grupo_nombre, l.tiempo
+    ) || this.db.get(
+      'SELECT * FROM menu_grupos WHERE menu_id = ? AND nombre = ? ORDER BY orden, id LIMIT 1',
+      l.menu_id, l.menu_grupo_nombre
+    ) || null;
+  }
+
+  productoConDestino(productoId) {
+    return this.db.get(
+      `SELECT p.*, i.porcentaje AS iva, f.nombre AS familia_nombre,
+              f.impresora_id AS impresora_familia
+       FROM productos p LEFT JOIN impuestos i ON i.id = p.impuesto_id
+       LEFT JOIN familias f ON f.id = p.familia_id WHERE p.id = ?`,
+      productoId
+    );
+  }
+
+  // Sustitutos ofrecidos para cambiar una línea enviada, con la diferencia
+  // de importe por unidad ya calculada para enseñarla antes de confirmar.
+  opcionesCambio(pedidoId, lineaId, ctx) {
+    this.abierto(pedidoId);
+    const l = this.lineaDePedido(pedidoId, lineaId);
+    const cantidadCambiable = Math.min(1, l.cantidad);
+    const requiereEncargado = l.estado_cocina === 'listo';
+    let motivo = this.motivoNoCambiable(l);
+    if (!motivo && requiereEncargado && !tieneRol(ctx, 'encargado'))
+      motivo = 'El plato ya está listo en cocina: solo un encargado puede cambiarlo';
+    const base = {
+      linea: {
+        id: l.id, pedido_id: l.pedido_id, producto_id: l.producto_id, nombre: l.nombre,
+        cantidad: l.cantidad, cantidad_cambiable: cantidadCambiable,
+        precio_unitario: l.precio_unitario, suplemento: l.suplemento || 0,
+        tiempo: l.tiempo, estado: l.estado, estado_cocina: l.estado_cocina,
+        menu_instancia: l.menu_instancia, menu_nombre: l.menu_nombre,
+        menu_grupo_nombre: l.menu_grupo_nombre, notas: l.notas,
+        modificadores: l.modificadores_json ? JSON.parse(l.modificadores_json) : [],
+      },
+      estado_cocina: l.estado_cocina,
+      requiere_encargado: requiereEncargado,
+      requiere_confirmacion: requiereEncargado,
+      puede_cambiar: !motivo,
+      motivo: motivo || null,
+      opciones: [],
+    };
+    if (l.menu_es_base) return { ...base, tipo: 'menu', grupo: null };
+    if (l.menu_instancia) {
+      const grupo = this.grupoMenuDeLinea(l);
+      if (!grupo)
+        return {
+          ...base, tipo: 'menu', grupo: null, puede_cambiar: false,
+          motivo: motivo || 'Ya no existe el grupo de menú de esta elección: no se puede cambiar',
+        };
+      const opciones = this.db.all(
+        `SELECT mgp.producto_id, mgp.suplemento, mgp.orden, p.nombre, p.nombre_corto,
+                p.precio, p.disponible, p.activo, p.precio_libre, i.porcentaje AS impuesto_pct
+         FROM menu_grupo_productos mgp
+         JOIN productos p ON p.id = mgp.producto_id
+         LEFT JOIN impuestos i ON i.id = p.impuesto_id
+         WHERE mgp.grupo_id = ? AND (p.activo = 1 OR p.id = ?)
+         ORDER BY mgp.orden, p.nombre`,
+        grupo.id, l.producto_id
+      ).map((p) => ({
+        producto_id: p.producto_id,
+        nombre: p.nombre,
+        nombre_corto: p.nombre_corto,
+        suplemento: p.suplemento,
+        precio: p.precio,
+        precio_unitario_nuevo: p.suplemento,
+        diferencia_unitaria: p.suplemento - (l.suplemento || 0),
+        diferencia: Math.round((p.suplemento - (l.suplemento || 0)) * cantidadCambiable),
+        disponible: p.disponible,
+        activo: p.activo,
+        precio_libre: 0,
+        grupos_modificadores: [],
+        actual: p.producto_id === l.producto_id,
+      }));
+      return {
+        ...base, tipo: 'menu',
+        grupo: { id: grupo.id, nombre: grupo.nombre, tiempo: grupo.tiempo, menu_id: grupo.menu_id },
+        familia: null,
+        opciones,
+      };
+    }
+    const actual = l.producto_id ? this.productoConDestino(l.producto_id) : null;
+    if (!actual || !actual.familia_id)
+      return {
+        ...base, tipo: 'carta', grupo: null, familia: null, puede_cambiar: false,
+        motivo: motivo || 'Esta línea no tiene familia de carta: no se puede cambiar por otro plato',
+      };
+    const opciones = this.db.all(
+      `SELECT p.*, i.porcentaje AS impuesto_pct FROM productos p
+       LEFT JOIN impuestos i ON i.id = p.impuesto_id
+       WHERE p.familia_id = ? AND (p.activo = 1 OR p.id = ?)
+       ORDER BY p.orden, p.nombre`,
+      actual.familia_id, l.producto_id
+    ).map((p) => ({
+      producto_id: p.id,
+      nombre: p.nombre,
+      nombre_corto: p.nombre_corto,
+      suplemento: 0,
+      precio: p.precio,
+      precio_unitario_nuevo: p.precio,
+      diferencia_unitaria: p.precio - l.precio_unitario,
+      diferencia: Math.round((p.precio - l.precio_unitario) * cantidadCambiable),
+      disponible: p.disponible,
+      activo: p.activo,
+      precio_libre: p.precio_libre,
+      grupos_modificadores: this.db.all(
+        'SELECT grupo_id FROM producto_grupos_modificadores WHERE producto_id = ?', p.id
+      ).map((r) => r.grupo_id),
+      actual: p.id === l.producto_id,
+    }));
+    return {
+      ...base, tipo: 'carta', grupo: null,
+      familia: { id: actual.familia_id, nombre: actual.familia_nombre },
+      opciones,
+    };
+  }
+
+  // Cambia una unidad de una línea ya enviada por otro plato, atómicamente:
+  // validación completa y escritura en una transacción; si el sustituto se
+  // agotó o el estado cambió entre medias, error claro y la cuenta queda
+  // como estaba. Después se imprime la comanda CAMBIO por la cola.
+  // datos: { producto_id, modificadores?, precio?, notas?, confirmar_listo?,
+  //          version? }
+  async cambiarLineaEnviada(pedidoId, lineaId, datos, ctx) {
+    const productoId = entero(datos?.producto_id, 'producto_id');
+    const resultado = this.db.tx(() => {
+      const pedido = this.abierto(pedidoId);
+      this.comprobarVersion(pedido, datos?.version);
+      const l = this.lineaDePedido(pedidoId, lineaId);
+      const motivo = this.motivoNoCambiable(l);
+      if (motivo) throw err.conflicto(motivo);
+      if (l.estado_cocina === 'listo') {
+        exigirRol(ctx, 'encargado', 'cambiar un plato que ya está listo en cocina');
+        if (datos?.confirmar_listo !== true && datos?.confirmar !== true)
+          throw err.conflicto(
+            'El plato ya está listo en cocina: confirma el cambio para que cocina lo rehaga'
+          );
+      }
+      const esMenu = Boolean(l.menu_instancia);
+      const grupo = esMenu ? this.grupoMenuDeLinea(l) : null;
+      if (esMenu && !grupo)
+        throw err.conflicto('Ya no existe el grupo de menú de esta elección: no se puede cambiar');
+      const prod = this.productoConDestino(productoId);
+      if (!prod || !prod.activo)
+        throw err.conflicto(`Producto no disponible: ${prod?.nombre || productoId}`);
+      let suplemento = 0;
+      if (esMenu) {
+        const relacion = this.db.get(
+          'SELECT suplemento FROM menu_grupo_productos WHERE grupo_id = ? AND producto_id = ?',
+          grupo.id, productoId
+        );
+        if (!relacion)
+          throw err.peticion(
+            `Ese producto no está en el grupo "${grupo.nombre}" del menú: solo se puede cambiar por un plato del mismo grupo`
+          );
+        suplemento = relacion.suplemento;
+        if (datos?.modificadores?.length)
+          throw err.peticion('Las elecciones de menú no llevan modificadores');
+      } else {
+        const actual = l.producto_id ? this.productoConDestino(l.producto_id) : null;
+        if (!actual || !actual.familia_id)
+          throw err.conflicto('Esta línea no tiene familia de carta: no se puede cambiar por otro plato');
+        if (prod.familia_id !== actual.familia_id)
+          throw err.peticion(
+            `Solo se puede cambiar por un plato de la misma familia (${actual.familia_nombre})`
+          );
+      }
+      if (!prod.disponible) throw err.conflicto(`Producto agotado: ${prod.nombre}`);
+
+      const mods = esMenu ? [] : this.validarModificadores(prod.id, datos?.modificadores || []);
+      const modsAntes = l.modificadores_json ? JSON.parse(l.modificadores_json) : [];
+      const mismosMods = JSON.stringify(mods.map((m) => m.id).sort((a, b) => a - b))
+        === JSON.stringify(modsAntes.map((m) => m.id).sort((a, b) => a - b));
+      if (productoId === l.producto_id && mismosMods)
+        throw err.peticion(`La línea ya es «${l.nombre}»: elige un plato distinto`);
+      const precioUnitario = esMenu
+        ? suplemento
+        : (prod.precio_libre ? entero(datos?.precio, 'precio', { min: 0 }) : prod.precio)
+          + mods.reduce((s, m) => s + m.precio, 0);
+      const cantidadCambio = Math.min(1, l.cantidad);
+      const diferencia = Math.round((precioUnitario - l.precio_unitario) * cantidadCambio);
+      const totalAntes = pedido.total;
+      const marca = ahora();
+      const notas = datos?.notas !== undefined
+        ? texto(datos.notas, 'notas', { opcional: true, max: 200 })
+        : l.notas;
+
+      // Si la línea trae varias unidades, se parte: queda el resto como
+      // estaba y la unidad cambiada es una línea nueva (misma instancia de
+      // menú si lo era). Con una sola unidad se transforma la propia línea.
+      let lineaNuevaId = l.id;
+      if (l.cantidad > cantidadCambio) {
+        this.db.run('UPDATE lineas_pedido SET cantidad = ? WHERE id = ?', l.cantidad - cantidadCambio, l.id);
+        lineaNuevaId = this.db.run(
+          `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct,
+             modificadores_json, notas, impresora_id, estado, anulado_motivo, usuario_id, dispositivo_id,
+             creado_en, enviado_en, tiempo, marchado_en, estado_cocina, preparando_en, listo_en, servido_en,
+             anulado_en, menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento,
+             menu_grupo_id, cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior)
+           SELECT pedido_id, producto_id, nombre, ?, precio_unitario, impuesto_pct,
+             modificadores_json, notas, impresora_id, estado, anulado_motivo, usuario_id, dispositivo_id,
+             creado_en, enviado_en, tiempo, marchado_en, estado_cocina, preparando_en, listo_en, servido_en,
+             anulado_en, menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento,
+             menu_grupo_id, cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior
+           FROM lineas_pedido WHERE id = ?`,
+          cantidadCambio, l.id
+        ).id;
+      }
+      this.db.run(
+        `UPDATE lineas_pedido SET producto_id = ?, nombre = ?, precio_unitario = ?, impuesto_pct = ?,
+           modificadores_json = ?, notas = ?, impresora_id = ?, suplemento = ?,
+           menu_grupo_id = ?, estado = 'enviado', estado_cocina = 'pendiente',
+           enviado_en = ?, marchado_en = ?, preparando_en = NULL, listo_en = NULL, servido_en = NULL,
+           anulado_motivo = NULL, anulado_en = NULL, usuario_id = ?, dispositivo_id = ?,
+           cambio_de_producto_id = ?, cambio_de_nombre = ?, cambio_en = ?, cambio_estado_anterior = ?
+         WHERE id = ?`,
+        prod.id, prod.nombre_corto || prod.nombre, precioUnitario, prod.iva ?? 0,
+        mods.length ? JSON.stringify(mods) : null, notas,
+        prod.impresora_id ?? prod.impresora_familia ?? null,
+        esMenu ? suplemento : 0,
+        esMenu ? grupo.id : null,
+        marca, marca, ctx.usuario.id, ctx.dispositivo_id,
+        l.producto_id, l.nombre, marca, l.estado_cocina,
+        lineaNuevaId
+      );
+      this.recalcular(pedidoId);
+      this.comprobarPagado(pedidoId);
+      const totalDespues = this.db.get('SELECT total FROM pedidos WHERE id = ?', pedidoId).total;
+      const mesa = pedido.mesa_id
+        ? this.db.get('SELECT nombre FROM mesas WHERE id = ?', pedido.mesa_id)?.nombre
+        : null;
+      const cambio = {
+        linea_id: lineaNuevaId,
+        linea_original_id: l.id,
+        pedido_id: pedidoId,
+        mesa_nombre: mesa,
+        cantidad: cantidadCambio,
+        tiempo: l.tiempo,
+        es_menu: esMenu,
+        menu_nombre: l.menu_nombre,
+        grupo_nombre: grupo?.nombre || l.menu_grupo_nombre || null,
+        familia_nombre: esMenu ? null : prod.familia_nombre,
+        estado_anterior: l.estado_cocina,
+        anterior: {
+          producto_id: l.producto_id, nombre: l.nombre,
+          precio_unitario: l.precio_unitario, suplemento: l.suplemento || 0,
+          impresora_id: l.impresora_id,
+        },
+        nuevo: {
+          producto_id: prod.id, nombre: prod.nombre_corto || prod.nombre,
+          precio_unitario: precioUnitario, suplemento: esMenu ? suplemento : 0,
+          impuesto_pct: prod.iva ?? 0,
+          impresora_id: prod.impresora_id ?? prod.impresora_familia ?? null,
+          modificadores: mods, notas,
+        },
+        diferencia_importe: diferencia,
+        total_antes: totalAntes,
+        total_despues: totalDespues,
+        usuario_nombre: ctx.usuario.nombre,
+        cambio_en: marca,
+      };
+      this.auditar(ctx, 'cambio_plato', 'linea', lineaNuevaId, {
+        pedido_id: pedidoId,
+        mesa: mesa ? `Mesa ${mesa}` : pedido.nombre || 'Venta directa',
+        linea_original_id: l.id,
+        cantidad: cantidadCambio,
+        es_menu: esMenu,
+        menu_nombre: l.menu_nombre,
+        grupo: cambio.grupo_nombre,
+        familia: cambio.familia_nombre,
+        anterior: cambio.anterior,
+        nuevo: cambio.nuevo,
+        estado_cocina_anterior: l.estado_cocina,
+        diferencia_importe: diferencia,
+        total_antes: totalAntes,
+        total_despues: totalDespues,
+      });
+      return cambio;
+    });
+
+    const pedido = this.obtener(pedidoId);
+    // Comanda CAMBIO a la estación del plato nuevo y, si el viejo iba a otra
+    // estación, también a la suya para que no lo prepare. Impresora
+    // «ninguna» o sin impresora: no se encola nada.
+    const comandas = [];
+    const impresorasIds = [...new Set(
+      [resultado.nuevo.impresora_id, resultado.anterior.impresora_id].filter(Boolean)
+    )];
+    for (const impId of impresorasIds) {
+      const impresora = this.db.get('SELECT * FROM impresoras WHERE id = ?', impId);
+      if (!impresora) continue;
+      const txt = textoCambio(pedido, resultado, impresora, impresora.ancho_caracteres);
+      const res = await this.imprimirEnCola({
+        impresora, texto: txt, tipo: 'comanda', pedido_id: pedidoId, ctx,
+        descripcion: this.descripcionPedido(
+          pedido, `cambio ${resultado.anterior.nombre} → ${resultado.nuevo.nombre}`
+        ),
+      });
+      comandas.push({ impresora: impresora.nombre, impresora_id: impresora.id, texto: txt, ...res });
+    }
+    this.notificar(pedidoId);
+    this.eventos.emitir('cocina', {
+      pedido_id: pedidoId, linea_id: resultado.linea_id, cambio: true,
+      anterior: resultado.anterior.nombre, nuevo: resultado.nuevo.nombre,
+    });
+    this.eventos.emitir('comanda', {
+      pedido_id: pedidoId, mesa_id: pedido.mesa_id, tiempos: [resultado.tiempo],
+      marcha: false, cambio: true,
+    });
+    return { pedido: this.obtener(pedidoId), cambio: resultado, comandas };
+  }
+
   comprobarPagado(id) {
     const p = this.db.get('SELECT total, (SELECT COALESCE(SUM(importe),0) FROM pagos WHERE pedido_id = ?) AS pagado FROM pedidos WHERE id = ?', id, id);
     if (p.pagado > p.total) throw err.conflicto('El total no puede quedar por debajo de lo ya cobrado a cuenta');
@@ -686,11 +1045,13 @@ class ServicioPedidos {
           `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
              notas, impresora_id, tiempo, estado, estado_cocina, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en,
              preparando_en, listo_en, servido_en, anulado_en,
-             menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento)
+             menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior)
            SELECT ?, producto_id, nombre, ?, precio_unitario, impuesto_pct, modificadores_json, notas, impresora_id, tiempo, estado,
              estado_cocina, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en,
              preparando_en, listo_en, servido_en, anulado_en,
-             menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento
+             menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior
            FROM lineas_pedido WHERE id = ?`,
           nuevoId, cant, l.id
         );
@@ -767,9 +1128,11 @@ class ServicioPedidos {
       this.db.run(
         `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
            notas, tiempo, estado, estado_cocina, usuario_id, dispositivo_id, enviado_en, marchado_en, servido_en,
-           menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento)
+           menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior)
          SELECT ?, producto_id, nombre, -cantidad, precio_unitario, impuesto_pct, modificadores_json, notas, tiempo, 'enviado', 'servido', ?, ?, enviado_en, marchado_en, servido_en,
-           menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento
+           menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior
          FROM lineas_pedido WHERE pedido_id = ? AND estado != 'anulado'`,
         nid, ctx.usuario.id, ctx.dispositivo_id, id
       );

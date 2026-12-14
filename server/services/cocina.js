@@ -8,6 +8,10 @@ const { err, entero, ahora, NOMBRES_TIEMPO, ETIQUETAS_TIEMPO } = require('../uti
 const ESTADOS_COCINA = ['pendiente', 'en_preparacion', 'listo', 'servido'];
 // Cuánto se sigue viendo en pantalla el aviso de una anulación.
 const HORAS_AVISO_ANULACION = 2;
+// Cuánto se marca en la tarjeta un plato que entró por un cambio
+// («Cambio: Flan → Tarta»). Pasado ese rato es un plato más y se agrupa
+// con los iguales como siempre.
+const HORAS_AVISO_CAMBIO = 2;
 // Mesas terminadas consultables/reabribles: últimas 12 horas, para que un
 // servicio que cruza la medianoche no pierda las mesas al cambiar el día.
 const HORAS_TERMINADAS = 12;
@@ -36,6 +40,9 @@ function agruparLineasCocina(lineas) {
       (l.modificadores || []).map((m) => m.nombre),
       l.notas || '',
       l.impresora_id ?? null,
+      // Una unidad que entró por un cambio no se agrupa con las iguales
+      // mientras dure el aviso: cocina tiene que ver qué plato cambió.
+      l.cambio ? `cambio:${l.cambio.de_nombre}:${l.cambio.en}` : '',
     ]);
     let g = porClave.get(clave);
     if (!g) {
@@ -157,6 +164,9 @@ class ServicioCocina {
       const t = tarjetas.get(f.pedido_id);
       if (f.estado === 'pendiente') { t.pendientes_envio++; continue; }
       const anulada = f.estado === 'anulado' || f.pedido_estado === 'anulado';
+      const cambioReciente = !anulada && f.cambio_de_nombre && f.cambio_en
+        && new Date(f.cambio_en.replace(' ', 'T')).getTime()
+          >= Date.now() - HORAS_AVISO_CAMBIO * 3600000;
       t.lineas.push({
         id: f.id,
         nombre: f.nombre,
@@ -178,6 +188,18 @@ class ServicioCocina {
         menu_grupo_nombre: f.menu_grupo_nombre,
         anulada,
         anulado_motivo: f.anulado_motivo || (f.pedido_estado === 'anulado' ? f.pedido_anulado_motivo : null),
+        // Plato que entró por un cambio ya enviado: aviso en la tarjeta
+        // durante HORAS_AVISO_CAMBIO («Cambio: Flan → Tarta»).
+        cambio: cambioReciente
+          ? {
+            de_nombre: f.cambio_de_nombre,
+            de_producto_id: f.cambio_de_producto_id,
+            en: f.cambio_en,
+            estado_anterior: f.cambio_estado_anterior,
+          }
+          : null,
+        cambio_de_nombre: cambioReciente ? f.cambio_de_nombre : null,
+        cambio_en: cambioReciente ? f.cambio_en : null,
         usuario_nombre: f.linea_usuario_nombre,
         enviado_en: f.enviado_en,
         marchado_en: f.marchado_en,

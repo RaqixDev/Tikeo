@@ -213,6 +213,30 @@ function textoComanda(pedido, lineas, impresora, ancho = 42, { marcha = false } 
   return r.join('\n');
 }
 
+// Comanda de cambio de un plato ya enviado: papel corto y muy claro para
+// que cocina no prepare el plato viejo. Sale por la cola de impresión a la
+// estación del plato (y también a la antigua si el sustituto va a otra).
+function textoCambio(pedido, cambio, impresora, ancho = 42) {
+  const r = [];
+  r.push(centro(`*** ${impresora.nombre.toUpperCase()} ***`, ancho));
+  r.push('');
+  r.push(centro('*** CAMBIO ***', ancho));
+  r.push(pedido.mesa_nombre ? `MESA ${pedido.mesa_nombre}` : (pedido.nombre || 'VENTA DIRECTA').toUpperCase());
+  r.push(linea(new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }), cambio.usuario_nombre || '', ancho));
+  if (pedido.comensales) r.push(`Comensales: ${pedido.comensales}`);
+  r.push(sep(ancho, '='));
+  const etiqueta = (ETIQUETAS_TIEMPO[cambio.tiempo ?? 1] || String(cambio.tiempo ?? 1)).toUpperCase();
+  r.push(centro(`*** ${etiqueta} ***`, ancho));
+  r.push(`SALE:  ${cantidadTxt(cambio.cantidad)} x ${cambio.anterior.nombre}`);
+  r.push(`ENTRA: ${cantidadTxt(cambio.cantidad)} x ${cambio.nuevo.nombre}${cambio.es_menu ? ' (Menú)' : ''}`);
+  for (const m of cambio.nuevo.modificadores || []) r.push(`     > ${m.nombre}`);
+  if (cambio.nuevo.notas) r.push(`     ! ${cambio.nuevo.notas}`);
+  if (cambio.estado_anterior === 'listo')
+    r.push('OJO: el plato anterior ya estaba LISTO');
+  r.push(sep(ancho, '='));
+  return r.join('\n');
+}
+
 // ---- ESC/POS ----
 // Página de códigos PC858 (latín-1 + €) para que salgan bien tildes y eñes.
 const CP858 = {
@@ -273,4 +297,4 @@ class Impresion {
   }
 }
 
-module.exports = { Impresion, textoTicket, textoComanda, desgloseImpuestos, euros, agruparLineas, itemsTicket };
+module.exports = { Impresion, textoTicket, textoComanda, textoCambio, desgloseImpuestos, euros, agruparLineas, itemsTicket };

@@ -397,11 +397,11 @@ class ServicioMenus {
           this.db.run(
             `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct,
                notas, impresora_id, tiempo, usuario_id, dispositivo_id,
-               menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)`,
+               menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_grupo_id, menu_es_base, suplemento)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)`,
             pedidoId, prod.id, prod.nombre_corto || prod.nombre, 1, suplemento, prod.iva ?? 0,
             notas, prod.impresora_id ?? prod.impresora_familia ?? null, grupo.tiempo,
-            ctx.usuario.id, ctx.dispositivo_id, instancia, menu.id, menu.nombre, grupo.nombre,
+            ctx.usuario.id, ctx.dispositivo_id, instancia, menu.id, menu.nombre, grupo.nombre, grupo.id,
             suplemento
           );
       });
