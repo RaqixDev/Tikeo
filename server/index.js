@@ -10,6 +10,7 @@ const { abrirBaseDatos } = require('./db');
 const { Eventos } = require('./eventos');
 const { Impresion } = require('./services/impresion');
 const { ServicioPedidos, exigirRol } = require('./services/pedidos');
+const { ServicioMenus } = require('./services/menus');
 const { ServicioCaja } = require('./services/caja');
 const { ServicioCocina } = require('./services/cocina');
 const { ColaImpresion } = require('./services/colaImpresion');
@@ -36,6 +37,7 @@ async function crearServidor({
   versionApp = null,
   imprimirWindows = null,
   datosDemo = true,
+  relojMenus = null, // hora inyectable para la franja de menús (tests)
   limiteLogin = {},
   colaImpresion: opcionesCola = {},
   log = console.log,
@@ -61,6 +63,7 @@ async function crearServidor({
     alAviso: opcionesCola.alAviso || ((m) => log(m)),
   });
   const pedidos = new ServicioPedidos(db, impresion, eventos, colaImpresion);
+  const menus = new ServicioMenus(db, eventos, pedidos, { ahora: relojMenus || undefined });
   const caja = new ServicioCaja(db, impresion, eventos, pedidos);
   const cocina = new ServicioCocina(db, eventos, pedidos);
   const sistema = new ServicioSistema(db, {
@@ -222,6 +225,9 @@ async function crearServidor({
       modificadores: sel('modificadores', 'activo', 'grupo_id, orden, nombre'),
       impuestos: sel('impuestos', 'activo', 'porcentaje'),
       metodos_pago: sel('metodos_pago', 'activo', 'orden, nombre'),
+      // Menús activos con grupos/productos y disponible_ahora; en
+      // incremental, los cambiados desde `desde` (incluidos desactivados).
+      menus: menus.listarCatalogo(desde || null),
     });
   });
 
@@ -231,7 +237,7 @@ async function crearServidor({
     const mesas = db.all(
       `SELECT m.*, p.id AS pedido_id, p.total, p.comensales, p.abierto_en, p.cuenta_impresa, p.version,
               u.nombre AS usuario_nombre, u.color AS usuario_color,
-              (SELECT COUNT(*) FROM lineas_pedido l WHERE l.pedido_id = p.id AND l.estado = 'pendiente') AS pendientes,
+              (SELECT COUNT(*) FROM lineas_pedido l WHERE l.pedido_id = p.id AND l.estado = 'pendiente' AND l.menu_es_base = 0) AS pendientes,
               (SELECT COALESCE(SUM(importe),0) FROM pagos WHERE pedido_id = p.id) AS pagado
        FROM mesas m
        LEFT JOIN pedidos p ON p.mesa_id = m.id AND p.estado = 'abierto'
@@ -253,6 +259,19 @@ async function crearServidor({
   api.get('/pedidos/:id', (req, res) => res.json(pedidos.obtener(id(req))));
   api.patch('/pedidos/:id', (req, res) => res.json(pedidos.actualizar(id(req), req.body || {}, req.ctx)));
   api.post('/pedidos/:id/lineas', (req, res) => res.json(pedidos.agregarLineas(id(req), req.body?.lineas, req.ctx)));
+  // Añadir un menú del día: { menu_id, elecciones: [{ grupo_id, producto_id|null }], forzar? }
+  api.post('/pedidos/:id/menus', (req, res) => res.json(menus.agregarAPedido(id(req), req.body || {}, req.ctx)));
+
+  // ---------- Menús del día ----------
+  // Listar activos puede cualquier usuario; ver desactivados (?todos=1),
+  // crear, editar, desactivar y duplicar exige encargado.
+  api.get('/menus', (req, res) =>
+    res.json(menus.listar({ todos: ['1', 'true', 'si', 'sí'].includes(String(req.query.todos).toLowerCase()) }, req.ctx)));
+  api.get('/menus/:id', (req, res) => res.json(menus.obtener(id(req))));
+  api.post('/menus', (req, res) => res.status(201).json(menus.crear(req.body || {}, req.ctx)));
+  api.put('/menus/:id', (req, res) => res.json(menus.actualizar(id(req), req.body || {}, req.ctx)));
+  api.delete('/menus/:id', (req, res) => res.json(menus.desactivar(id(req), req.ctx)));
+  api.post('/menus/:id/duplicar', (req, res) => res.status(201).json(menus.duplicar(id(req), req.ctx)));
   api.patch('/pedidos/:id/lineas/:linea', (req, res) =>
     res.json(pedidos.modificarLinea(entero(req.params.linea, 'linea'), req.body || {}, req.ctx)));
   api.delete('/pedidos/:id/lineas/:linea', (req, res) =>
@@ -429,7 +448,7 @@ async function crearServidor({
   eventos.conectar(httpServer, validarToken);
 
   const servidor = {
-    app, db, eventos, pedidos, caja, cocina, colaImpresion, sistema, registro, puerto,
+    app, db, eventos, pedidos, menus, caja, cocina, colaImpresion, sistema, registro, puerto,
     ips: ipsLocales,
     cerrar: () => new Promise((resolve) => {
       colaImpresion.cerrar();
