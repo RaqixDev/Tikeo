@@ -481,7 +481,10 @@ test('cocina KDS: tarjetas, filtro por estación, estados y servido', async () =
   kds = (await api('GET', '/cocina')).datos;
   const quedanBebidas = kds.comandas.filter((t) => t.pedido_id === p.id);
   assert.equal(quedanBebidas.length, 1);
-  assert.deepEqual(quedanBebidas[0].lineas.map((l) => l.nombre), ['Cerveza caña']);
+  // El plato servido se queda visible en la tarjeta mientras la mesa sigue
+  // en cocina, para poder retrocederlo si se tocó por error.
+  assert.deepEqual(quedanBebidas[0].lineas.map((l) => [l.nombre, l.estado_cocina]),
+    [['Cerveza caña', 'pendiente'], ['Patatas bravas', 'servido']]);
 
   // Mesa completa de golpe, sin tiempo ni estación: al servirse desaparece
   r = await api('POST', '/cocina/tarjeta/estado', {
@@ -551,6 +554,128 @@ test('cocina KDS: entrantes de 1º y 4 paellas de 2º en UNA sola tarjeta de mes
   assert.equal(kds.comandas.some((t) => t.pedido_id === p.id), false);
 
   await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test KDS paella' });
+});
+
+test('cocina KDS: mesas terminadas consultables y reapertura tras un error', async () => {
+  const cat = (await api('GET', '/catalogo')).datos;
+  const prod = (nombre) => cat.productos.find((p) => p.nombre === nombre);
+  const impresoras = (await api('GET', '/impresoras')).datos;
+  const cocina = impresoras.find((i) => i.nombre === 'Cocina');
+  const barra = impresoras.find((i) => i.nombre === 'Barra');
+  const mesa = (await api('GET', '/sala')).datos.zonas[0].mesas[7];
+  const p = (await api('POST', '/pedidos', { mesa_id: mesa.id, comensales: 2 }, tokenCamarero)).datos;
+  let r = await api('POST', `/pedidos/${p.id}/lineas`, {
+    lineas: [
+      { producto_id: prod('Cerveza caña').id, cantidad: 2 },
+      { producto_id: prod('Patatas bravas').id, cantidad: 1 },
+      { producto_id: prod('Paella (ración)').id, cantidad: 2 },
+    ],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  const paella = r.datos.lineas.find((l) => l.nombre === 'Paella (ración)');
+  await api('POST', `/pedidos/${p.id}/enviar`, {}, tokenCamarero);
+
+  const enCocina = async (extra = '') =>
+    (await api('GET', `/cocina${extra}`, null, tokenCamarero)).datos;
+  const terminadas = async (extra = '') =>
+    (await api('GET', `/cocina?vista=terminadas${extra}`, null, tokenCamarero)).datos;
+  assert.equal((await api('GET', '/cocina?vista=volando')).estado, 400);
+
+  // Solo cocina servida: la mesa sigue en cocina por la barra, pero en el
+  // filtro Cocina ya consta terminada y en Barra todavía no.
+  r = await api('POST', '/cocina/tarjeta/estado', {
+    pedido_id: p.id, impresora_id: cocina.id, estado_cocina: 'servido',
+  }, tokenCamarero);
+  assert.equal(r.datos.actualizadas, 2);
+  assert.ok((await enCocina()).comandas.some((t) => t.pedido_id === p.id));
+  assert.equal((await terminadas()).comandas.some((t) => t.pedido_id === p.id), false,
+    'con una línea sin servir no es una mesa terminada');
+  const termCocina = (await terminadas(`&impresora_id=${cocina.id}`)).comandas
+    .filter((t) => t.pedido_id === p.id);
+  assert.equal(termCocina.length, 1);
+  assert.deepEqual(termCocina[0].lineas.map((l) => l.nombre), ['Patatas bravas', 'Paella (ración)']);
+  assert.ok(termCocina[0].terminado_en);
+  assert.equal((await terminadas(`&impresora_id=${barra.id}`)).comandas
+    .some((t) => t.pedido_id === p.id), false);
+
+  // Mesa completa servida: desaparece de En cocina y aparece en Terminadas
+  r = await api('POST', '/cocina/tarjeta/estado', {
+    pedido_id: p.id, estado_cocina: 'servido',
+  }, tokenCamarero);
+  assert.equal(r.datos.actualizadas, 1);
+  let kds = await enCocina();
+  assert.equal(kds.comandas.some((t) => t.pedido_id === p.id), false);
+  assert.ok(kds.contadores.terminadas >= 1 && kds.contadores.en_cocina >= 0);
+  let term = await terminadas();
+  let tarjeta = term.comandas.find((t) => t.pedido_id === p.id);
+  assert.ok(tarjeta, 'la mesa servida se puede consultar en Terminadas');
+  assert.equal(tarjeta.terminada, true);
+  assert.ok(tarjeta.terminado_en && tarjeta.usuario_nombre && tarjeta.comensales === 2);
+  assert.deepEqual(tarjeta.secciones.map((sec) => sec.tiempo), [0, 1, 2]);
+  assert.deepEqual(tarjeta.progreso, { listas: 3, total: 3 });
+
+  // Otra mesa terminada después sale antes: recientes primero
+  const mesa2 = (await api('GET', '/sala')).datos.zonas[0].mesas[8];
+  const p2 = (await api('POST', '/pedidos', { mesa_id: mesa2.id }, tokenCamarero)).datos;
+  await api('POST', `/pedidos/${p2.id}/lineas`, {
+    lineas: [{ producto_id: prod('Cerveza caña').id }],
+  }, tokenCamarero);
+  await api('POST', `/pedidos/${p2.id}/enviar`, {}, tokenCamarero);
+  await api('POST', '/cocina/tarjeta/estado', { pedido_id: p2.id, estado_cocina: 'servido' }, tokenCamarero);
+  term = await terminadas();
+  const orden = term.comandas.map((t) => t.pedido_id).filter((id) => id === p.id || id === p2.id);
+  assert.deepEqual(orden, [p2.id, p.id], 'terminadas más recientes primero');
+
+  // Error al tocar un plato: retroceder la paella reabre la mesa, con el
+  // resto servido visible en la misma tarjeta
+  r = await api('POST', `/cocina/lineas/${paella.id}/estado`, { estado_cocina: 'listo' }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  kds = await enCocina();
+  tarjeta = kds.comandas.find((t) => t.pedido_id === p.id);
+  assert.ok(tarjeta, 'al retroceder un plato la mesa vuelve a En cocina');
+  assert.deepEqual(
+    tarjeta.lineas.map((l) => [l.nombre, l.estado_cocina]),
+    [['Cerveza caña', 'servido'], ['Patatas bravas', 'servido'], ['Paella (ración)', 'listo']]
+  );
+  assert.equal((await terminadas()).comandas.some((t) => t.pedido_id === p.id), false);
+
+  // Servir de nuevo y reabrir la mesa entera a listo
+  await api('POST', `/cocina/lineas/${paella.id}/estado`, { estado_cocina: 'servido' }, tokenCamarero);
+  assert.ok((await terminadas()).comandas.some((t) => t.pedido_id === p.id));
+  r = await api('POST', '/cocina/tarjeta/estado', {
+    pedido_id: p.id, estado_cocina: 'listo',
+  }, tokenCamarero);
+  assert.equal(r.datos.actualizadas, 3);
+  assert.equal(r.datos.reapertura, true);
+  kds = await enCocina();
+  tarjeta = kds.comandas.find((t) => t.pedido_id === p.id);
+  assert.equal(tarjeta.estado_cocina, 'listo');
+  assert.equal((await terminadas()).comandas.some((t) => t.pedido_id === p.id), false);
+
+  // Reabrir solo una sección servida con reabrir explícito
+  await api('POST', '/cocina/tarjeta/estado', { pedido_id: p.id, estado_cocina: 'servido' }, tokenCamarero);
+  r = await api('POST', '/cocina/tarjeta/estado', {
+    pedido_id: p.id, tiempo: 2, estado_cocina: 'listo', reabrir: true,
+  }, tokenCamarero);
+  assert.equal(r.datos.actualizadas, 1);
+  assert.equal(r.datos.reapertura, true);
+  tarjeta = (await enCocina()).comandas.find((t) => t.pedido_id === p.id);
+  assert.deepEqual(
+    tarjeta.lineas.map((l) => [l.nombre, l.estado_cocina]),
+    [['Cerveza caña', 'servido'], ['Patatas bravas', 'servido'], ['Paella (ración)', 'listo']]
+  );
+
+  // Con un postre aún sin enviar la mesa no consta terminada
+  await api('POST', `/cocina/lineas/${paella.id}/estado`, { estado_cocina: 'servido' }, tokenCamarero);
+  await api('POST', `/pedidos/${p.id}/lineas`, {
+    lineas: [{ producto_id: prod('Flan casero').id }],
+  }, tokenCamarero);
+  tarjeta = (await enCocina()).comandas.find((t) => t.pedido_id === p.id);
+  assert.ok(tarjeta && tarjeta.pendientes_envio === 1);
+  assert.equal((await terminadas()).comandas.some((t) => t.pedido_id === p.id), false);
+
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test KDS terminadas' });
+  await api('POST', `/pedidos/${p2.id}/anular`, { motivo: 'test KDS terminadas' });
 });
 
 test('cocina KDS: línea anulada tras enviar aparece como aviso', async () => {
