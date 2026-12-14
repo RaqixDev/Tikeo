@@ -64,7 +64,24 @@ function textoTicket(pedido, cfg, ancho = 42, { proforma = false } = {}) {
   if (pedido.comensales) r.push(`Comensales: ${pedido.comensales}`);
   r.push(sep(ancho));
   r.push(linea('Ud  Descripción', 'Importe', ancho));
-  for (const l of agruparLineas(pedido.lineas)) {
+  for (const item of itemsTicket(pedido.lineas)) {
+    if (item.menu) {
+      // Una línea por menú con el total (base + suplementos) y las
+      // elecciones debajo en menor, con su suplemento si lo tiene. Nunca
+      // se duplica: el importe es la suma de base y suplementos.
+      r.push(linea(
+        `${cantidadTxt(item.cantidad).padStart(2)}  ${item.nombre}`, euros(item.total), ancho
+      ));
+      for (const e of item.elecciones) {
+        // En un rectificativo (cantidad negativa) el suplemento también va en negativo.
+        const importeSup = e.cantidad < 0 ? -e.suplemento : e.suplemento;
+        const sup = e.suplemento > 0 ? ` (${importeSup < 0 ? '-' : '+'}${euros(Math.abs(importeSup))})` : '';
+        const grupo = e.menu_grupo_nombre ? `${e.menu_grupo_nombre}: ` : '';
+        r.push(`      ${grupo}${e.nombre}${sup}`.slice(0, ancho));
+      }
+      continue;
+    }
+    const l = item.linea;
     const importe = Math.round(l.precio_unitario * l.cantidad);
     r.push(linea(`${cantidadTxt(l.cantidad).padStart(2)}  ${l.nombre}`, euros(importe), ancho));
     for (const m of l.modificadores) r.push(`      + ${m.nombre}`.slice(0, ancho));
@@ -96,16 +113,69 @@ function textoTicket(pedido, cfg, ancho = 42, { proforma = false } = {}) {
 }
 
 // Junta líneas idénticas (mismo producto, precio, modificadores y notas) para el ticket.
+// Las líneas de menú nunca se juntan con otras ni entre instancias.
 function agruparLineas(lineas) {
   const mapa = new Map();
   for (const l of lineas) {
     if (l.estado === 'anulado') continue;
-    const clave = [l.producto_id, l.nombre, l.precio_unitario, JSON.stringify(l.modificadores), l.notas || ''].join('|');
+    const clave = l.menu_instancia
+      ? `menu|${l.menu_instancia}|${l.id}`
+      : [l.producto_id, l.nombre, l.precio_unitario, JSON.stringify(l.modificadores), l.notas || ''].join('|');
     const prev = mapa.get(clave);
     if (prev) prev.cantidad += l.cantidad;
     else mapa.set(clave, { ...l });
   }
   return [...mapa.values()];
+}
+
+// Ítems del ticket en orden de aparición: líneas normales agrupadas y un
+// ítem por instancia de menú (base + elecciones). Si a una instancia le
+// faltara la base (no debería pasar), sus elecciones salen como líneas
+// normales para no perder importes.
+function itemsTicket(lineas) {
+  // Una sola pasada, en el orden en que vienen las líneas (tiempo, id):
+  // el menú ocupa el sitio de su primera línea y las normales idénticas se
+  // agrupan como siempre.
+  const items = [];
+  const menus = new Map();
+  const normales = new Map();
+  for (const l of lineas) {
+    if (l.estado === 'anulado') continue;
+    if (l.menu_instancia) {
+      if (!menus.has(l.menu_instancia)) {
+        const item = { menu: true, instancia: l.menu_instancia, base: null, elecciones: [] };
+        menus.set(l.menu_instancia, item);
+        items.push(item);
+      }
+      const item = menus.get(l.menu_instancia);
+      if (l.menu_es_base) item.base = l;
+      else item.elecciones.push(l);
+      continue;
+    }
+    const clave = [l.producto_id, l.nombre, l.precio_unitario, JSON.stringify(l.modificadores), l.notas || ''].join('|');
+    const prev = normales.get(clave);
+    if (prev) prev.linea.cantidad += l.cantidad;
+    else {
+      const item = { menu: false, linea: { ...l } };
+      normales.set(clave, item);
+      items.push(item);
+    }
+  }
+
+  return items.flatMap((item) => {
+    if (!item.menu) return [item];
+    if (!item.base)
+      return item.elecciones.map((linea) => ({ menu: false, linea }));
+    const total = [item.base, ...item.elecciones]
+      .reduce((s, l) => s + Math.round(l.precio_unitario * l.cantidad), 0);
+    return [{
+      ...item,
+      nombre: item.base.nombre,
+      cantidad: item.base.cantidad,
+      total,
+      elecciones: [...item.elecciones].sort((a, b) => (a.tiempo ?? 1) - (b.tiempo ?? 1) || a.id - b.id),
+    }];
+  });
 }
 
 // Comanda agrupada por tiempo (bebidas, 1º, 2º, postre), con el tiempo en
@@ -131,7 +201,10 @@ function textoComanda(pedido, lineas, impresora, ancho = 42, { marcha = false } 
     const etiqueta = (ETIQUETAS_TIEMPO[t] || String(t)).toUpperCase();
     r.push(centro(marcha ? `*** MARCHA ${etiqueta} ***` : `*** ${etiqueta} ***`, ancho));
     for (const l of porTiempo.get(t)) {
-      r.push(`${cantidadTxt(l.cantidad).padStart(2)} x ${l.nombre}`);
+      // La elección de un menú se marca en papel para que cocina/barra sepa
+      // que forma parte del menú (la base nunca se imprime en comanda).
+      const marcaMenu = l.menu_instancia && !l.menu_es_base ? ' (Menú)' : '';
+      r.push(`${cantidadTxt(l.cantidad).padStart(2)} x ${l.nombre}${marcaMenu}`);
       for (const m of l.modificadores) r.push(`     > ${m.nombre}`);
       if (l.notas) r.push(`     ! ${l.notas}`);
     }
@@ -200,4 +273,4 @@ class Impresion {
   }
 }
 
-module.exports = { Impresion, textoTicket, textoComanda, desgloseImpuestos, euros, agruparLineas };
+module.exports = { Impresion, textoTicket, textoComanda, desgloseImpuestos, euros, agruparLineas, itemsTicket };
