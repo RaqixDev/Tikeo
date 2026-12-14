@@ -390,6 +390,26 @@ const MIGRACIONES = [
       CREATE INDEX idx_lineas_menu_instancia ON lineas_pedido(menu_instancia);
     `,
   },
+  {
+    version: 7,
+    nombre: 'cambio de plato ya enviado a cocina',
+    // Una elección de menú guarda también el grupo del que salió, para
+    // ofrecer solo sustitutos de ese grupo aunque luego se renombre. Las
+    // columnas cambio_* dejan en la propia línea qué plato salió, cuándo y
+    // en qué estado de cocina estaba: la tarjeta KDS enseña el aviso un
+    // rato y la cuenta conserva la constancia. La auditoría guarda el
+    // detalle completo (quién, diferencia de importe, mesa).
+    sql: `
+      ALTER TABLE lineas_pedido ADD COLUMN menu_grupo_id INTEGER
+        REFERENCES menu_grupos(id) ON DELETE SET NULL;
+      ALTER TABLE lineas_pedido ADD COLUMN cambio_de_producto_id INTEGER
+        REFERENCES productos(id) ON DELETE SET NULL;
+      ALTER TABLE lineas_pedido ADD COLUMN cambio_de_nombre TEXT;
+      ALTER TABLE lineas_pedido ADD COLUMN cambio_en TEXT;
+      ALTER TABLE lineas_pedido ADD COLUMN cambio_estado_anterior TEXT;
+      CREATE INDEX idx_lineas_cambio ON lineas_pedido(cambio_en);
+    `,
+  },
 ];
 
 module.exports = { MIGRACIONES };
