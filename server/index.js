@@ -275,6 +275,13 @@ async function crearServidor({
   api.post('/menus/:id/duplicar', (req, res) => res.status(201).json(menus.duplicar(id(req), req.ctx)));
   api.patch('/pedidos/:id/lineas/:linea', (req, res) =>
     res.json(pedidos.modificarLinea(entero(req.params.linea, 'linea'), req.body || {}, req.ctx)));
+  // Cambiar un plato ya enviado a cocina (una unidad): opciones del mismo
+  // grupo del menú o de la misma familia, y el cambio atómico con comanda
+  // CAMBIO. Listo exige encargado y confirmar_listo: true.
+  api.get('/pedidos/:id/lineas/:linea/cambio', (req, res) =>
+    res.json(pedidos.opcionesCambio(id(req), entero(req.params.linea, 'linea'), req.ctx)));
+  api.post('/pedidos/:id/lineas/:linea/cambio', async (req, res) =>
+    res.json(await pedidos.cambiarLineaEnviada(id(req), entero(req.params.linea, 'linea'), req.body || {}, req.ctx)));
   api.delete('/pedidos/:id/lineas/:linea', (req, res) =>
     res.json(pedidos.eliminarLinea(entero(req.params.linea, 'linea'), req.query.motivo || req.body?.motivo, req.ctx)));
   api.post('/pedidos/:id/enviar', async (req, res) => res.json(await pedidos.enviarCocina(id(req), req.ctx, req.body || {})));

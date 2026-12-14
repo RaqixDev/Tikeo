@@ -17,6 +17,9 @@ export const TIEMPOS = [
   { valor: 3, etiqueta: 'Postre', corto: 'Postre' },
 ];
 const etiquetaTiempo = (t) => TIEMPOS.find((x) => x.valor === t)?.etiqueta || `${t}`;
+const ETIQUETA_COCINA = {
+  pendiente: 'Pendiente', en_preparacion: 'Preparando', listo: 'Listo', servido: 'Servido',
+};
 
 export default function Pedido({ pedidoId }) {
   const { catalogo, config, ir, usuario, recargarCatalogo } = useApp();
@@ -225,6 +228,63 @@ export default function Pedido({ pedidoId }) {
     if (l.menu_instancia && !gruposMenu.get(l.menu_instancia)?.algunaEnviada) setMenuSel(null);
   };
 
+  // Cambiar un plato ya enviado (una unidad): el cliente cambia su postre
+  // antes de que se lo sirvan. Pendiente/en preparación puede el camarero;
+  // listo exige encargado y confirmación; servido ya no se cambia.
+  const abrirCambio = async (l) => {
+    if (l.estado !== 'enviado' || l.menu_es_base) return;
+    if (l.estado_cocina === 'servido')
+      return ui.aviso('El plato ya está servido: no se puede cambiar, hay que anularlo y añadir el nuevo', 'error');
+    if (l.estado_cocina === 'listo' && !esEncargado(usuario))
+      return ui.aviso('El plato ya está listo en cocina: solo un encargado puede cambiarlo', 'error');
+    let datos;
+    try {
+      datos = await get(`/pedidos/${pedido.id}/lineas/${l.id}/cambio`);
+    } catch (e) {
+      return ui.error(e);
+    }
+    if (!datos.puede_cambiar) return ui.aviso(datos.motivo || 'Esta línea no se puede cambiar', 'error');
+    let confirmarListo = false;
+    if (l.estado_cocina === 'listo') {
+      confirmarListo = await ui.confirmar(
+        `«${l.nombre}» ya está listo en cocina. Si lo cambias, cocina tendrá que rehacerlo y saldrá una comanda de cambio. ¿Seguir?`,
+        { titulo: 'Plato ya listo', si: 'Sí, cambiarlo', peligro: true },
+      );
+      if (!confirmarListo) return;
+    }
+    setModal({ tipo: 'cambio', linea: l, datos, confirmarListo });
+  };
+
+  const confirmarCambio = async (payload) => {
+    if (ocupado.current || modal?.tipo !== 'cambio') return false;
+    ocupado.current = true;
+    try {
+      const r = await post(`/pedidos/${pedido.id}/lineas/${modal.linea.id}/cambio`, {
+        ...payload,
+        ...(modal.confirmarListo ? { confirmar_listo: true } : {}),
+        version: pedido.version,
+      });
+      setPedido(r.pedido);
+      setSeleccion(r.cambio.linea_id);
+      if (modal.linea.menu_instancia) {
+        setMenuSel(modal.linea.menu_instancia);
+        setMenusAbiertos((s) => new Set(s).add(modal.linea.menu_instancia));
+      }
+      const errores = (r.comandas || []).filter((c) => c.error);
+      if (errores.length)
+        ui.aviso(`Cambio hecho: ${r.cambio.anterior.nombre} → ${r.cambio.nuevo.nombre}. ${errores.map((c) => c.error).join(' · ')}. La comanda de cambio queda en la cola de impresión.`, 'error', 6000);
+      else
+        ui.aviso(`Cambio hecho: ${r.cambio.anterior.nombre} → ${r.cambio.nuevo.nombre}. Cocina ya lo ve en su tarjeta.`, 'ok');
+      return true;
+    } catch (e) {
+      ui.error(e);
+      if (e.estado === 409) recargar();
+      return false;
+    } finally {
+      ocupado.current = false;
+    }
+  };
+
   const notaLinea = async (l) => {
     const n = await ui.pedirTexto({ titulo: `Nota para ${l.nombre}`, inicial: l.notas || '', sugerencias: NOTAS_RAPIDAS });
     if (n === undefined) return;
@@ -405,6 +465,7 @@ export default function Pedido({ pedidoId }) {
               <span className="linea-nombre">
                 {l.nombre}
                 {l.modificadores.map((m) => <small key={m.id}>+ {m.nombre}{m.precio ? ` (${euros(m.precio)})` : ''}</small>)}
+                {l.cambio_de_nombre && <small className="linea-cambio">↔ Cambio: {l.cambio_de_nombre} → {l.nombre}</small>}
                 {l.notas && <small className="linea-nota">✎ {l.notas}</small>}
                 {l.estado === 'anulado' && <small>Anulado{l.anulado_motivo ? `: ${l.anulado_motivo}` : ''}</small>}
               </span>
@@ -422,6 +483,12 @@ export default function Pedido({ pedidoId }) {
             <button className="btn" onClick={() => cambiarCantidad(lineaSel, -1)}>−</button>
             <button className="btn" onClick={() => cambiarCantidad(lineaSel, 1)}>＋</button>
             <button className="btn" onClick={() => notaLinea(lineaSel)}>✎ Nota</button>
+            {lineaSel.estado === 'enviado' && (
+              <button className="btn btn-cambio" onClick={() => abrirCambio(lineaSel)}
+                title="Cambiar una unidad ya enviada por otro plato de la misma familia">
+                ↔ Cambiar plato
+              </button>
+            )}
             {esEncargado(usuario) && lineaSel.estado === 'pendiente' && <button className="btn" onClick={() => precioLinea(lineaSel)}>€ Precio</button>}
             <button className="btn btn-peligro" onClick={() => eliminarLinea(lineaSel)}>{lineaSel.estado === 'pendiente' ? '🗑 Quitar' : 'Anular'}</button>
             {lineaSel.estado === 'pendiente' && (
@@ -442,9 +509,19 @@ export default function Pedido({ pedidoId }) {
           <div className="linea-acciones linea-acciones-menu">
             <span className="menu-acciones-titulo">
               {lineaSel.menu_grupo_nombre ? `${lineaSel.menu_grupo_nombre}: ` : ''}{lineaSel.nombre}
-              <small>Elección de menú: no se cambia cantidad, precio ni tiempo</small>
+              <small>
+                {lineaSel.estado === 'enviado'
+                  ? `En cocina: ${ETIQUETA_COCINA[lineaSel.estado_cocina] || lineaSel.estado_cocina} · se puede cambiar por otro plato del mismo grupo`
+                  : 'Elección de menú: no se cambia cantidad, precio ni tiempo'}
+              </small>
             </span>
             {lineaSel.estado === 'pendiente' && <button className="btn" onClick={() => notaLinea(lineaSel)}>✎ Nota</button>}
+            {lineaSel.estado === 'enviado' && (
+              <button className="btn btn-cambio" onClick={() => abrirCambio(lineaSel)}
+                title="Cambiar esta elección ya enviada por otro plato del mismo grupo del menú">
+                ↔ Cambiar plato
+              </button>
+            )}
             <button className="btn btn-peligro" onClick={() => eliminarLinea(lineaSel)}>
               {lineaSel.estado === 'pendiente'
                 ? (grupoSel && !grupoSel.algunaEnviada ? '🗑 Quitar menú entero' : '🗑 Quitar elección')
@@ -570,6 +647,15 @@ export default function Pedido({ pedidoId }) {
         <AsistenteMenu menu={modal.menu} cantidad={modal.cantidad || 1} forzar={modal.forzar} pedidoId={pedido.id}
           onCerrar={() => setModal(null)} onAnadido={menuAnadido} />
       )}
+      {modal?.tipo === 'cambio' && (
+        <ModalCambioPlato linea={modal.linea} datos={modal.datos}
+          onCerrar={() => setModal(null)}
+          onConfirmar={async (payload) => {
+            const ok = await confirmarCambio(payload);
+            if (ok) setModal(null);
+            return ok;
+          }} />
+      )}
       {modal?.tipo === 'modificadores' && (
         <ModalModificadores producto={modal.producto} onCerrar={() => setModal(null)}
           onAceptar={(mods, notas) => { setModal(null); anadir(modal.producto, mods, notas, modal.precio); }} />
@@ -682,12 +768,17 @@ function GrupoMenuLinea({ grupo, abierto, seleccionado, seleccion, onCabecera, o
               <span className="menu-eleccion-grupo">{l.menu_grupo_nombre || etiquetaTiempo(l.tiempo ?? 1)}</span>
               <span className="menu-eleccion-nombre">
                 {l.nombre}
+                {l.cambio_de_nombre && <small className="linea-cambio">↔ Cambio: {l.cambio_de_nombre} → {l.nombre}</small>}
                 {l.notas && <small className="linea-nota">✎ {l.notas}</small>}
                 {l.estado === 'anulado' && <small>Anulado{l.anulado_motivo ? `: ${l.anulado_motivo}` : ''}</small>}
               </span>
               <span className="menu-eleccion-importe">{l.precio_unitario ? `+${euros(l.precio_unitario)}` : ''}</span>
               <span className={`menu-eleccion-estado estado-${l.estado}`}>
-                {l.estado === 'pendiente' ? '• Pendiente' : l.estado === 'enviado' ? '✓ Enviado' : 'Anulado'}
+                {l.estado === 'pendiente'
+                  ? '• Sin enviar'
+                  : l.estado === 'enviado'
+                    ? `✓ ${ETIQUETA_COCINA[l.estado_cocina] || 'Enviado'}`
+                    : 'Anulado'}
               </span>
             </div>
           ))}
@@ -734,6 +825,159 @@ function PanelMenus({ menus, usuario, cantidad = 1, onPulsar }) {
         </button>
       ))}
     </div>
+  );
+}
+
+// Cambiar una unidad ya enviada por otro plato: en un menú, solo del
+// mismo grupo y mandando el suplemento; en carta, solo de la misma familia
+// y al precio actual. La diferencia en cuenta se ve antes de confirmar.
+function ModalCambioPlato({ linea, datos, onConfirmar, onCerrar }) {
+  const { catalogo } = useApp();
+  const ui = useUI();
+  const [elegidoId, setElegidoId] = useState(null);
+  const [mods, setMods] = useState([]);
+  const [precioLibre, setPrecioLibre] = useState('');
+  const [enviando, setEnviando] = useState(false);
+  const elegido = datos.opciones.find((o) => o.producto_id === elegidoId) || null;
+  const esMenu = datos.tipo === 'menu';
+  const grupos = elegido && !esMenu
+    ? catalogo.grupos_modificadores.filter((g) => (elegido.grupos_modificadores || []).includes(g.id))
+    : [];
+  const faltaObligatorio = grupos.find((g) => g.obligatorio && !mods.some((m) => m.grupo_id === g.id));
+  const precioNuevo = !elegido ? null
+    : esMenu ? elegido.suplemento
+    : (elegido.precio_libre
+      ? (precioLibre === '' ? null : aCentimos(precioLibre))
+      : elegido.precio) + mods.reduce((s, m) => s + m.precio, 0);
+  const diferencia = precioNuevo === null
+    ? null
+    : Math.round((precioNuevo - linea.precio_unitario) * (datos.linea.cantidad_cambiable || 1));
+  const textoDiferencia = (d) => (d === 0
+    ? 'sin diferencia en cuenta'
+    : `${d > 0 ? '+' : '−'}${euros(Math.abs(d))} en cuenta`);
+
+  const elegir = (o) => {
+    setElegidoId(o.producto_id);
+    setMods([]);
+    setPrecioLibre('');
+  };
+  const alternarMod = (g, m) => {
+    setMods((sel) => {
+      if (sel.some((x) => x.id === m.id)) return sel.filter((x) => x.id !== m.id);
+      const sinGrupo = g.multiple ? sel : sel.filter((x) => x.grupo_id !== g.id);
+      return [...sinGrupo, m];
+    });
+  };
+  const confirmar = async () => {
+    if (!elegido || enviando) return;
+    if (faltaObligatorio) return ui.aviso(`Elige una opción de "${faltaObligatorio.nombre}"`, 'error');
+    if (precioNuevo === null) return ui.aviso('Introduce el precio del plato nuevo', 'error');
+    setEnviando(true);
+    try {
+      await onConfirmar({
+        producto_id: elegido.producto_id,
+        ...(mods.length ? { modificadores: mods.map((m) => m.id) } : {}),
+        ...(elegido.precio_libre && !esMenu ? { precio: aCentimos(precioLibre) } : {}),
+      });
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  return (
+    <Modal
+      titulo="↔ Cambiar plato ya enviado"
+      onCerrar={enviando ? undefined : onCerrar}
+      ancho={880}
+      clase="modal-menu modal-cambio"
+      pie={(
+        <>
+          <span className="pie-total menu-total-vivo">
+            {elegido && diferencia !== null
+              ? <><small>{linea.nombre} → {elegido.nombre_corto || elegido.nombre}</small> {textoDiferencia(diferencia)}</>
+              : <small>Elige el plato nuevo</small>}
+          </span>
+          <button className="btn btn-grande" disabled={enviando} onClick={onCerrar}>Cancelar</button>
+          <button className="btn btn-grande btn-primario"
+            disabled={!elegido || enviando || !!faltaObligatorio || precioNuevo === null}
+            onClick={confirmar}>
+            {enviando ? 'Cambiando…' : '✓ Confirmar cambio'}
+          </button>
+        </>
+      )}
+    >
+      <div className="cambio-resumen" role="alert">
+        <span>
+          <b>Sale:</b> {cantidad(datos.linea.cantidad_cambiable || 1)}× {linea.nombre}
+          {linea.cantidad > (datos.linea.cantidad_cambiable || 1)
+            ? ` (solo una unidad de ${cantidad(linea.cantidad)}; las demás no se tocan)`
+            : ''}
+        </span>
+        <span>
+          {esMenu
+            ? `${linea.menu_grupo_nombre || datos.grupo?.nombre || 'Grupo'} del menú ${linea.menu_nombre || ''} · precio cerrado intacto, solo cambia el suplemento`
+            : `Familia ${datos.familia?.nombre || ''} · el plato nuevo entra al precio actual de carta`}
+          {' · '}En cocina: <b>{ETIQUETA_COCINA[linea.estado_cocina] || linea.estado_cocina}</b>
+        </span>
+        <span>Cocina verá el cambio en su tarjeta y saldrá una comanda <b>CAMBIO</b>.</span>
+      </div>
+      <h3 className="menu-paso-titulo">
+        Entra en su lugar
+        <span className="etiqueta suave">
+          {esMenu ? `solo platos de ${datos.grupo?.nombre || 'este grupo'}` : `solo platos de ${datos.familia?.nombre || 'esta familia'}`}
+        </span>
+      </h3>
+      <div className="menu-platos">
+        {datos.opciones.map((o) => {
+          const agotado = !o.disponible || !o.activo;
+          const deshabilitado = agotado || o.actual;
+          return (
+            <button
+              key={o.producto_id}
+              disabled={deshabilitado || enviando}
+              className={`menu-plato ${elegidoId === o.producto_id ? 'activo' : ''} ${agotado ? 'agotado' : ''} ${o.actual ? 'actual' : ''}`}
+              onClick={() => elegir(o)}
+            >
+              <span className="menu-plato-nombre">{o.nombre_corto || o.nombre}</span>
+              {o.actual
+                ? <span className="menu-plato-precio">Actual</span>
+                : agotado
+                  ? <span className="producto-etiqueta-agotado">Agotado</span>
+                  : (
+                    <span className={`menu-plato-precio ${o.diferencia ? 'con-suplemento' : ''}`}>
+                      {esMenu
+                        ? (o.suplemento ? `+${euros(o.suplemento)} suplemento` : 'incluido')
+                        : (o.precio_libre ? 'Precio libre' : euros(o.precio))}
+                      <small className="cambio-diferencia">{textoDiferencia(o.diferencia)}</small>
+                    </span>
+                  )}
+            </button>
+          );
+        })}
+        {datos.opciones.length === 0 && <div className="vacio">No hay platos sustitutos configurados</div>}
+      </div>
+      {!!elegido?.precio_libre && !esMenu && (
+        <label className="cambio-precio-libre">
+          Precio del plato nuevo (€)
+          <input className="campo" inputMode="decimal" value={precioLibre}
+            onChange={(e) => setPrecioLibre(e.target.value)} placeholder="0,00" />
+        </label>
+      )}
+      {grupos.map((g) => (
+        <div key={g.id} className="grupo-mods">
+          <h3>{g.nombre} {g.obligatorio ? <span className="etiqueta">obligatorio</span> : null} {!g.multiple && <span className="etiqueta suave">elige uno</span>}</h3>
+          <div className="mods">
+            {catalogo.modificadores.filter((m) => m.grupo_id === g.id).map((m) => (
+              <button key={m.id} className={`mod ${mods.some((x) => x.id === m.id) ? 'activo' : ''}`}
+                onClick={() => alternarMod(g, m)}>
+                {m.nombre}{m.precio ? <small>+{euros(m.precio)}</small> : null}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+      {linea.notas && <p className="texto-suave">La nota «{linea.notas}» se conserva en el plato nuevo.</p>}
+    </Modal>
   );
 }
 

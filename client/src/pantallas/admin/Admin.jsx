@@ -367,7 +367,7 @@ function Registro() {
     cobro: 'Cobro', mover: 'Mover / juntar', rectificar: 'Devolución', abrir_cajon: 'Apertura de cajón', caja_entrada: 'Entrada de caja', caja_salida: 'Salida de caja',
     reimprimir_comanda: 'Reimpresión de comanda', impresion_reintentar: 'Reintento de impresión', impresion_cancelar: 'Cancelación de impresión',
     backup: 'Copia de seguridad', restaurar_preparada: 'Restauración preparada', restaurar_cancelada: 'Restauración cancelada',
-    menu_forzado: 'Menú forzado fuera de franja',
+    menu_forzado: 'Menú forzado fuera de franja', cambio_plato: 'Cambio de plato',
   };
   if (!filas) return <div className="cargando">Cargando…</div>;
   return (
