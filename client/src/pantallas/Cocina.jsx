@@ -46,9 +46,6 @@ export default function Cocina() {
   const [estacionId, setEstacionId] = useState(() => localStorage.getItem(CLAVE_ESTACION) || '');
   const [sonido, setSonido] = useState(() => localStorage.getItem(CLAVE_SONIDO) === '1');
   const [ocupado, setOcupado] = useState(null);
-  const [resaltada, setResaltada] = useState(null);
-  const tarjetasRef = useRef(new Map());
-  const resaltadoRef = useRef(null);
   const sonidoRef = useRef(sonido);
   sonidoRef.current = sonido;
   const audioRef = useRef(null);
@@ -105,23 +102,24 @@ export default function Cocina() {
     actuar(`linea-${linea.id}`, () => post(`/cocina/lineas/${linea.id}/estado`, { estado_cocina: destino }));
   };
 
-  // Lleva la vista a otra tarjeta de la misma mesa y la resalta un momento,
-  // para que un 2º (la paella) no quede perdido bajo la tarjeta del 1º.
-  const irATarjeta = (id) => {
-    const el = tarjetasRef.current.get(id);
-    if (!el) return;
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    setResaltada(id);
-    clearTimeout(resaltadoRef.current);
-    resaltadoRef.current = setTimeout(() => setResaltada(null), 2000);
-  };
-
+  // Botones de tarjeta: marcan todas las líneas activas visibles de la
+  // mesa en el filtro actual (en «Todas», la mesa entera; con estación
+  // elegida, solo las líneas de esa estación).
   const marcarTarjeta = (tarjeta, estado) =>
     actuar(`tarjeta-${tarjeta.id}`, () => post('/cocina/tarjeta/estado', {
       pedido_id: tarjeta.pedido_id,
-      tiempo: tarjeta.tiempo,
-      impresora_id: tarjeta.impresora_id,
+      ...(estacionId ? { impresora_id: Number(estacionId) } : {}),
       estado_cocina: estado,
+    }));
+
+  // Botón por sección: marca listo solo ese tiempo de la mesa, para
+  // despachar por marchas sin tocar el resto de la tarjeta.
+  const marcarSeccion = (tarjeta, seccion) =>
+    actuar(`seccion-${tarjeta.id}-${seccion.tiempo}`, () => post('/cocina/tarjeta/estado', {
+      pedido_id: tarjeta.pedido_id,
+      tiempo: seccion.tiempo,
+      ...(estacionId ? { impresora_id: Number(estacionId) } : {}),
+      estado_cocina: 'listo',
     }));
 
   if (!datos) return <div className="cargando">Cargando cocina…</div>;
@@ -132,7 +130,7 @@ export default function Cocina() {
       <div className="pagina-cab">
         <h1>🍳 Cocina</h1>
         <span className="kds-contador">
-          {comandas.length} {comandas.length === 1 ? 'tarjeta' : 'tarjetas'} en cocina
+          {comandas.length} {comandas.length === 1 ? 'mesa' : 'mesas'} en cocina
         </span>
         <div className="pestanas">
           <button className={`pestana ${!estacionId ? 'activa' : ''}`} onClick={() => elegirEstacion('')}>
@@ -163,24 +161,34 @@ export default function Cocina() {
           {comandas.map((t) => {
             const activas = t.lineas.filter((l) => !l.anulada);
             const todoListo = activas.length > 0 && activas.every((l) => l.estado_cocina === 'listo' || l.estado_cocina === 'servido');
-            const otras = comandas.filter((o) => o.pedido_id === t.pedido_id && o.id !== t.id
-              && o.lineas.some((l) => !l.anulada));
+            const progreso = t.progreso || {
+              listas: activas.filter((l) => l.estado_cocina === 'listo' || l.estado_cocina === 'servido').length,
+              total: activas.length,
+            };
+            const secciones = t.secciones && t.secciones.length
+              ? t.secciones
+              : [0, 1, 2, 3]
+                .map((tiempo) => ({
+                  tiempo,
+                  tiempo_etiqueta: ['Bebidas', '1º', '2º', 'Postre'][tiempo],
+                  lineas: t.lineas.filter((l) => l.tiempo === tiempo),
+                }))
+                .filter((sec) => sec.lineas.length);
             const claseAntiguedad = t.anulada ? 'anulada'
               : t.minutos >= UMBRAL_ROJO_MIN ? 'tarde'
               : t.minutos >= UMBRAL_AMBAR_MIN ? 'aviso' : '';
             return (
               <article
                 key={t.id}
-                ref={(el) => { if (el) tarjetasRef.current.set(t.id, el); else tarjetasRef.current.delete(t.id); }}
-                className={`kds-tarjeta ${claseAntiguedad} estado-${t.estado_cocina} ${t.lineas.length > 8 ? 'larga' : ''} ${resaltada === t.id ? 'resaltada' : ''}`}
+                className={`kds-tarjeta ${claseAntiguedad} estado-${t.estado_cocina} ${t.lineas.length > 11 ? 'larga' : ''}`}
               >
                 <header className="kds-cab">
                   <div className="kds-mesa">
                     {t.mesa_nombre ? `Mesa ${t.mesa_nombre}` : t.nombre || 'Venta directa'}
                     <small>
-                      {t.tiempo_etiqueta} · {t.impresora_nombre}
-                      {t.comensales > 0 && <> · 👤{t.comensales}</>}
-                      {t.usuario_nombre && <> · {t.usuario_nombre}</>}
+                      {progreso.total > 0 && <>{progreso.listas}/{progreso.total} listos · </>}
+                      {t.comensales > 0 && <>👤{t.comensales} · </>}
+                      {t.usuario_nombre}
                     </small>
                   </div>
                   <div className="kds-minutos" title={`Enviada ${duracion(t.marchado_en || t.enviado_en)}`}>
@@ -190,52 +198,67 @@ export default function Cocina() {
 
                 {t.pedido_anulado && <div className="kds-anulacion">⚠ Cuenta anulada</div>}
 
-                {otras.map((o) => (
-                  <button key={o.id} className="kds-otros" onClick={() => irATarjeta(o.id)}>
-                    👉 También en cocina: {o.tiempo_etiqueta} ·{' '}
-                    {o.lineas.filter((l) => !l.anulada)
-                      .map((l) => `${cantidad(l.cantidad)}× ${l.nombre}`).join(', ')}
-                  </button>
-                ))}
-
                 <div className="kds-lineas">
-                  {t.lineas.map((l) => (
-                    <div
-                      key={l.id}
-                      role="button"
-                      tabIndex={l.anulada ? -1 : 0}
-                      className={`kds-linea estado-${l.anulada ? 'anulado' : l.estado_cocina} ${ocupado === `linea-${l.id}` ? 'ocupada' : ''}`}
-                      onClick={() => avanzarLinea(l)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); avanzarLinea(l); } }}
-                      title={l.anulada ? 'Línea anulada' : `Tocar para pasar a ${ETIQUETA_ESTADO[SIGUIENTE[l.estado_cocina]] || ''}`}
-                    >
-                      <span className="kds-cant">{cantidad(l.cantidad)}×</span>
-                      <span className="kds-nombre">
-                        {l.nombre}
-                        {l.modificadores.length > 0 && (
-                          <small>{l.modificadores.map((m) => m.nombre).join(' · ')}</small>
-                        )}
-                        {l.notas && <small className="kds-nota">📝 {l.notas}</small>}
-                        {l.anulada && (
-                          <small className="kds-motivo">Anulada{l.anulado_motivo ? `: ${l.anulado_motivo}` : ''}</small>
-                        )}
-                      </span>
-                      <span className="kds-estado">
-                        {ICONO_ESTADO[l.anulada ? 'anulado' : l.estado_cocina]}{' '}
-                        {ETIQUETA_ESTADO[l.anulada ? 'anulado' : l.estado_cocina]}
-                      </span>
-                      {!l.anulada && ANTERIOR[l.estado_cocina] && (
-                        <button
-                          className="kds-retroceder"
-                          aria-label="Volver un paso atrás"
-                          title="Volver un paso atrás"
-                          onClick={(e) => retrocederLinea(e, l)}
-                        >
-                          ↩
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                  {secciones.map((sec) => {
+                    const secActivas = sec.lineas.filter((l) => !l.anulada);
+                    const secLista = secActivas.length > 0
+                      && secActivas.every((l) => l.estado_cocina === 'listo' || l.estado_cocina === 'servido');
+                    return (
+                      <section key={sec.tiempo} className={`kds-seccion tiempo-${sec.tiempo}`}>
+                        <div className="kds-seccion-cab">
+                          <span className="kds-seccion-titulo">{sec.tiempo_etiqueta}</span>
+                          {secActivas.length > 0 && !secLista && (
+                            <button
+                              className="kds-seccion-btn"
+                              disabled={!!ocupado}
+                              onClick={() => marcarSeccion(t, sec)}
+                              title={`Marcar ${sec.tiempo_etiqueta} listo`}
+                            >
+                              ✓ {sec.tiempo_etiqueta} listo
+                            </button>
+                          )}
+                          {secLista && <span className="kds-seccion-ok">✓ Listo</span>}
+                        </div>
+                        {sec.lineas.map((l) => (
+                          <div
+                            key={l.id}
+                            role="button"
+                            tabIndex={l.anulada ? -1 : 0}
+                            className={`kds-linea estado-${l.anulada ? 'anulado' : l.estado_cocina} ${ocupado === `linea-${l.id}` ? 'ocupada' : ''}`}
+                            onClick={() => avanzarLinea(l)}
+                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); avanzarLinea(l); } }}
+                            title={l.anulada ? 'Línea anulada' : `Tocar para pasar a ${ETIQUETA_ESTADO[SIGUIENTE[l.estado_cocina]] || ''}`}
+                          >
+                            <span className="kds-cant">{cantidad(l.cantidad)}×</span>
+                            <span className="kds-nombre">
+                              {l.nombre}
+                              {l.modificadores.length > 0 && (
+                                <small>{l.modificadores.map((m) => m.nombre).join(' · ')}</small>
+                              )}
+                              {l.notas && <small className="kds-nota">📝 {l.notas}</small>}
+                              {l.anulada && (
+                                <small className="kds-motivo">Anulada{l.anulado_motivo ? `: ${l.anulado_motivo}` : ''}</small>
+                              )}
+                            </span>
+                            <span className="kds-estado">
+                              {ICONO_ESTADO[l.anulada ? 'anulado' : l.estado_cocina]}{' '}
+                              {ETIQUETA_ESTADO[l.anulada ? 'anulado' : l.estado_cocina]}
+                            </span>
+                            {!l.anulada && ANTERIOR[l.estado_cocina] && (
+                              <button
+                                className="kds-retroceder"
+                                aria-label="Volver un paso atrás"
+                                title="Volver un paso atrás"
+                                onClick={(e) => retrocederLinea(e, l)}
+                              >
+                                ↩
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </section>
+                    );
+                  })}
                 </div>
 
                 {activas.length > 0 && (
