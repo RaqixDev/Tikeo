@@ -425,7 +425,7 @@ test('cocina KDS: tarjetas, filtro por estación, estados y servido', async () =
   assert.ok(tarjeta.usuario_nombre);
   assert.ok(tarjeta.enviado_en && tarjeta.minutos >= 0);
   assert.equal(tarjeta.estado_cocina, 'pendiente');
-  assert.deepEqual(tarjeta.progreso, { listas: 0, total: 2 });
+  assert.deepEqual(tarjeta.progreso, { listas: 0, total: 5 }, '2 bravas + 3 cañas son 5 platos');
   assert.deepEqual(tarjeta.secciones.map((sec) => sec.tiempo), [0, 1]);
   assert.deepEqual(tarjeta.secciones[0].lineas.map((l) => l.nombre), ['Cerveza caña']);
   assert.deepEqual(tarjeta.secciones[1].lineas.map((l) => l.nombre), ['Patatas bravas']);
@@ -474,7 +474,7 @@ test('cocina KDS: tarjetas, filtro por estación, estados y servido', async () =
   kds = (await api('GET', '/cocina')).datos;
   const trasSeccion = kds.comandas.find((t) => t.pedido_id === p.id);
   assert.equal(trasSeccion.estado_cocina, 'pendiente');
-  assert.deepEqual(trasSeccion.progreso, { listas: 1, total: 2 });
+  assert.deepEqual(trasSeccion.progreso, { listas: 2, total: 5 }, 'las 2 bravas listas cuentan como 2');
 
   r = await api('POST', `/cocina/lineas/${bravas.id}/estado`, { estado_cocina: 'servido' }, tokenCamarero);
   assert.ok(r.datos.linea.servido_en);
@@ -524,7 +524,7 @@ test('cocina KDS: entrantes de 1º y 4 paellas de 2º en UNA sola tarjeta de mes
     [['Paella (ración)', 4]],
     'las 4 paellas se ven en la misma tarjeta, bajo el encabezado 2º'
   );
-  assert.deepEqual(tarjeta.progreso, { listas: 0, total: 2 });
+  assert.deepEqual(tarjeta.progreso, { listas: 0, total: 5 }, '1 bravas + 4 paellas son 5 platos');
 
   // Botón por sección: solo el 1º listo, la paella sigue pendiente
   r = await api('POST', '/cocina/tarjeta/estado', {
@@ -534,7 +534,7 @@ test('cocina KDS: entrantes de 1º y 4 paellas de 2º en UNA sola tarjeta de mes
   assert.equal(r.datos.actualizadas, 1);
   let kds = (await api('GET', '/cocina', null, tokenCamarero)).datos;
   let actual = kds.comandas.find((t) => t.pedido_id === p.id);
-  assert.deepEqual(actual.progreso, { listas: 1, total: 2 });
+  assert.deepEqual(actual.progreso, { listas: 1, total: 5 });
   assert.equal(actual.secciones[1].lineas[0].estado_cocina, 'pendiente');
 
   // Mesa completa: todo listo y luego servido; la tarjeta desaparece
@@ -545,7 +545,7 @@ test('cocina KDS: entrantes de 1º y 4 paellas de 2º en UNA sola tarjeta de mes
   kds = (await api('GET', '/cocina', null, tokenCamarero)).datos;
   actual = kds.comandas.find((t) => t.pedido_id === p.id);
   assert.equal(actual.estado_cocina, 'listo');
-  assert.deepEqual(actual.progreso, { listas: 2, total: 2 });
+  assert.deepEqual(actual.progreso, { listas: 5, total: 5 });
   r = await api('POST', '/cocina/tarjeta/estado', {
     pedido_id: p.id, estado_cocina: 'servido',
   }, tokenCamarero);
@@ -612,7 +612,7 @@ test('cocina KDS: mesas terminadas consultables y reapertura tras un error', asy
   assert.equal(tarjeta.terminada, true);
   assert.ok(tarjeta.terminado_en && tarjeta.usuario_nombre && tarjeta.comensales === 2);
   assert.deepEqual(tarjeta.secciones.map((sec) => sec.tiempo), [0, 1, 2]);
-  assert.deepEqual(tarjeta.progreso, { listas: 3, total: 3 });
+  assert.deepEqual(tarjeta.progreso, { listas: 5, total: 5 }, '2 cañas + 1 bravas + 2 paellas');
 
   // Otra mesa terminada después sale antes: recientes primero
   const mesa2 = (await api('GET', '/sala')).datos.zonas[0].mesas[8];
@@ -701,6 +701,127 @@ test('cocina KDS: línea anulada tras enviar aparece como aviso', async () => {
   assert.equal((await api('POST', `/cocina/lineas/${linea.id}/estado`, { estado_cocina: 'en_preparacion' }, tokenCamarero)).estado, 409);
 
   await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test aviso KDS' });
+});
+
+test('cocina KDS: productos iguales agrupados y toque al grupo entero', async () => {
+  const cat = (await api('GET', '/catalogo')).datos;
+  const croquetas = await productoDemo('Croquetas caseras');
+  const paella = await productoDemo('Paella (ración)');
+  const entrecot = await productoDemo('Entrecot');
+  const alPunto = cat.modificadores.find((m) => m.nombre === 'Al punto');
+  const muyHecho = cat.modificadores.find((m) => m.nombre === 'Muy hecho');
+  const menu = await crearMenuPrueba('Menú agrupado KDS', [
+    { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: croquetas.id }] },
+    { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: paella.id }] },
+  ], { precio: 1000 });
+
+  const p = (await api('POST', '/pedidos', { nombre: 'Prueba KDS agrupado' }, tokenCamarero)).datos;
+  // Dos menús con las mismas elecciones: dos líneas reales de croquetas.
+  let r = await api('POST', `/pedidos/${p.id}/menus`, {
+    menu_id: menu.id,
+    instancias: [0, 1].map(() => ({
+      elecciones: [eleccion(menu, 'Primero', croquetas.id), eleccion(menu, 'Segundo', paella.id)],
+    })),
+  }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  // Dos entrecots con distinto punto: no deben mezclarse en un grupo.
+  r = await api('POST', `/pedidos/${p.id}/lineas`, {
+    lineas: [
+      { producto_id: entrecot.id, modificadores: [alPunto.id] },
+      { producto_id: entrecot.id, modificadores: [muyHecho.id] },
+    ],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  await api('POST', `/pedidos/${p.id}/enviar`, {}, tokenCamarero);
+
+  const tarjetaKds = async () =>
+    (await api('GET', '/cocina', null, tokenCamarero)).datos.comandas.find((t) => t.pedido_id === p.id);
+  let tarjeta = await tarjetaKds();
+  assert.equal(tarjeta.lineas.length, 6, 'las líneas reales no cambian');
+  const seccion1 = tarjeta.secciones.find((s) => s.tiempo === 1);
+  assert.equal(seccion1.grupos.length, 1, 'las dos croquetas se pintan como un grupo');
+  assert.equal(seccion1.grupos[0].nombre, 'Croquetas caseras');
+  assert.equal(seccion1.grupos[0].cantidad, 2);
+  assert.equal(seccion1.grupos[0].linea_ids.length, 2);
+  const seccion2 = tarjeta.secciones.find((s) => s.tiempo === 2);
+  assert.equal(seccion2.grupos.find((g) => g.nombre === 'Paella (ración)').cantidad, 2);
+  const entrecots = seccion2.grupos.filter((g) => g.nombre === 'Entrecot');
+  assert.equal(entrecots.length, 2, 'modificadores distintos no se mezclan');
+  assert.ok(entrecots.every((g) => g.cantidad === 1));
+
+  // Tocar el grupo avanza las dos líneas a la vez, paso a paso.
+  const ids = seccion1.grupos[0].linea_ids;
+  r = await api('POST', '/cocina/lineas/estado', { linea_ids: ids, estado_cocina: 'en_preparacion' }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  assert.equal(r.datos.actualizadas, 2);
+  r = await api('POST', '/cocina/lineas/estado', { linea_ids: ids, estado_cocina: 'listo' }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  tarjeta = await tarjetaKds();
+  assert.ok(tarjeta.lineas.filter((l) => l.nombre === 'Croquetas caseras')
+    .every((l) => l.estado_cocina === 'listo'));
+  assert.deepEqual(tarjeta.progreso, { listas: 2, total: 6 }, 'progreso en platos reales');
+
+  // La flecha del grupo retrocede las dos.
+  r = await api('POST', '/cocina/lineas/estado', { linea_ids: ids, estado_cocina: 'en_preparacion' }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  tarjeta = await tarjetaKds();
+  assert.ok(tarjeta.lineas.filter((l) => l.nombre === 'Croquetas caseras')
+    .every((l) => l.estado_cocina === 'en_preparacion'));
+
+  // Estados distintos no se mezclan: una lista y otra en preparación.
+  await api('POST', `/cocina/lineas/${ids[0]}/estado`, { estado_cocina: 'listo' }, tokenCamarero);
+  tarjeta = await tarjetaKds();
+  const gruposCroquetas = tarjeta.secciones.find((s) => s.tiempo === 1).grupos
+    .filter((g) => g.nombre === 'Croquetas caseras');
+  assert.deepEqual(gruposCroquetas.map((g) => [g.cantidad, g.estado_cocina]).sort(),
+    [[1, 'en_preparacion'], [1, 'listo']]);
+
+  // Atómico: saltar un paso en una línea rechaza el grupo entero sin tocar
+  // la otra (la lista no pasa a servida).
+  r = await api('POST', '/cocina/lineas/estado', { linea_ids: ids, estado_cocina: 'servido' }, tokenCamarero);
+  assert.equal(r.estado, 409);
+  tarjeta = await tarjetaKds();
+  assert.deepEqual(tarjeta.lineas.filter((l) => l.nombre === 'Croquetas caseras')
+    .map((l) => l.estado_cocina).sort(), ['en_preparacion', 'listo']);
+  assert.equal((await api('POST', '/cocina/lineas/estado', { linea_ids: [], estado_cocina: 'listo' })).estado, 400);
+
+  // Progreso con cantidades en una sola línea: 2 croquetas + 2 patatas +
+  // 4 lubinas son 8 platos aunque se pinten 3 filas agrupadas.
+  const patatas = await productoDemo('Patatas bravas');
+  const lubina = await productoDemo('Lubina a la plancha');
+  const pCantidades = (await api('POST', '/pedidos', { nombre: 'Prueba KDS progreso cantidades' }, tokenCamarero)).datos;
+  r = await api('POST', `/pedidos/${pCantidades.id}/lineas`, {
+    lineas: [
+      { producto_id: croquetas.id, cantidad: 2 },
+      { producto_id: patatas.id, cantidad: 2 },
+      { producto_id: lubina.id, cantidad: 4 },
+    ],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  await api('POST', `/pedidos/${pCantidades.id}/enviar`, {}, tokenCamarero);
+  const tarjetaCantidades = async () =>
+    (await api('GET', '/cocina', null, tokenCamarero)).datos.comandas
+      .find((t) => t.pedido_id === pCantidades.id);
+  tarjeta = await tarjetaCantidades();
+  assert.equal(tarjeta.secciones.reduce((n, s) => n + s.grupos.length, 0), 3);
+  assert.deepEqual(tarjeta.progreso, { listas: 0, total: 8 });
+  const grupoCroquetas = tarjeta.secciones.find((s) => s.tiempo === 1).grupos
+    .find((g) => g.nombre === 'Croquetas caseras');
+  assert.equal(grupoCroquetas.cantidad, 2);
+  r = await api('POST', '/cocina/lineas/estado', {
+    linea_ids: grupoCroquetas.linea_ids, estado_cocina: 'en_preparacion',
+  }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  r = await api('POST', '/cocina/lineas/estado', {
+    linea_ids: grupoCroquetas.linea_ids, estado_cocina: 'listo',
+  }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  tarjeta = await tarjetaCantidades();
+  assert.deepEqual(tarjeta.progreso, { listas: 2, total: 8 },
+    'al poner listo el grupo de 2 croquetas, el progreso pasa a 2/8');
+  await api('POST', `/pedidos/${pCantidades.id}/anular`, { motivo: 'test KDS progreso cantidades' });
+
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test KDS agrupado' });
 });
 
 test('migración v4 sobre una base v3', async () => {
