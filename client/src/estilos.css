@@ -437,18 +437,30 @@ select.campo { appearance: auto; }
 .kds-seccion-btn:disabled { opacity: .55; }
 .kds-seccion-ok { color: #8ce99a; font-size: 14px; font-weight: 900; text-transform: uppercase; padding-right: 6px; }
 .kds-linea {
-  display: grid; grid-template-columns: 48px 1fr auto auto; gap: 8px; align-items: center;
-  padding: 6px 12px; border-bottom: 1px solid var(--panel-2); cursor: pointer; min-height: 52px;
+  /* Cantidad | nombre flexible | estado corto en una línea | flecha fija
+     de 44px: las etiquetas cortas («Preparando») no roban ancho al
+     nombre, que salta por palabras dentro de su columna y nunca empuja
+     la flecha fuera de la tarjeta. */
+  display: grid; grid-template-columns: 44px minmax(0, 1fr) 90px 44px; gap: 7px; align-items: center;
+  padding: 6px 10px; border-bottom: 1px solid var(--panel-2); cursor: pointer; min-height: 52px;
   flex: none; touch-action: pan-y;
 }
 .kds-linea:active { background: var(--panel-2); }
 .kds-linea.ocupada { opacity: .55; pointer-events: none; }
 .kds-cant { font-size: 24px; font-weight: 800; text-align: center; }
-.kds-nombre { font-size: 19px; font-weight: 650; line-height: 1.2; }
+.kds-nombre {
+  font-size: 19px; font-weight: 650; line-height: 1.2; min-width: 0;
+  /* Salto natural por palabras; una palabra solo se parte si es más
+     ancha que toda la columna y no cabe de ninguna forma. */
+  overflow-wrap: break-word; word-break: normal; hyphens: none;
+}
 .kds-nombre small { display: block; color: var(--suave); font-size: 14px; font-weight: 500; margin-top: 2px; }
 .kds-nombre .kds-nota { color: #ffc078; font-weight: 700; }
 .kds-nombre .kds-motivo { color: #ffa8a8; font-weight: 700; }
-.kds-estado { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
+.kds-estado {
+  font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0;
+  text-align: right; line-height: 1.2; min-width: 0; white-space: nowrap;
+}
 .kds-linea.estado-pendiente .kds-estado { color: var(--aviso); }
 .kds-linea.estado-en_preparacion { background: rgba(59, 130, 246, .12); }
 .kds-linea.estado-en_preparacion .kds-estado { color: #74c0fc; }
@@ -464,9 +476,15 @@ select.campo { appearance: auto; }
 }
 .kds-linea.estado-anulado .kds-estado { color: #ffa8a8; }
 .kds-retroceder {
-  background: var(--panel-2); border: 1px solid var(--borde); border-radius: 8px;
-  width: 40px; height: 40px; font-size: 18px; color: var(--suave);
+  background: var(--panel-3); border: 1px solid var(--suave); border-radius: 8px;
+  width: 44px; height: 44px; min-width: 44px; max-width: 44px; padding: 0; font-size: 20px;
+  justify-self: end; flex: none;
+  color: var(--texto); cursor: pointer; touch-action: pan-y;
 }
+.kds-retroceder:active { background: var(--panel-2); }
+/* Hueco de la misma anchura cuando no hay flecha (pendiente/anulada),
+   para que el estado quede siempre en la misma columna. */
+.kds-retroceder-hueco { width: 44px; min-width: 44px; }
 .kds-pie { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px; }
 .kds-pie .btn { min-height: 44px; padding: 8px 10px; font-size: 16px; }
 .kds-pie .btn:only-child { grid-column: 1 / -1; }
@@ -492,7 +510,8 @@ select.campo { appearance: auto; }
 .kds-rejilla.compacta .kds-rejilla.compacta .kds-seccion-cab { min-height: 34px; padding: 3px 6px 3px 10px; }
 .kds-rejilla.compacta .kds-seccion-titulo { font-size: 14px; }
 .kds-rejilla.compacta .kds-seccion-btn { min-height: 36px; font-size: 14px; padding: 4px 10px; }
-.kds-rejilla.compacta .kds-linea { min-height: 46px; padding: 5px 10px; grid-template-columns: 42px 1fr auto auto; }
+.kds-rejilla.compacta .kds-linea { min-height: 46px; padding: 5px 8px; grid-template-columns: 36px minmax(0, 1fr) 84px 44px; gap: 5px; }
+.kds-rejilla.compacta .kds-estado { font-size: 11px; }
 .kds-rejilla.compacta .kds-cant { font-size: 22px; }
 .kds-rejilla.compacta .kds-nombre { font-size: 17px; }
 .kds-rejilla.compacta .kds-nombre small { font-size: 13px; }
@@ -704,16 +723,6 @@ select.campo { appearance: auto; }
 .menu-acciones-titulo { font-weight: 700; padding: 0 4px; }
 .menu-acciones-titulo small { display: block; color: var(--suave); font-weight: 500; font-size: 12px; }
 .fila-sel-menu { border-color: rgba(245, 159, 0, .5); }
-
-/* Etiqueta Menú en cocina (KDS): misma tarjeta por mesa, línea marcada */
-.kds-linea-menu { border-left: 5px solid var(--aviso); }
-.kds-etiqueta-menu {
-  display: inline-block; margin-left: 8px; vertical-align: middle;
-  background: rgba(245, 159, 0, .28); color: #ffc078; border: 1px solid rgba(245, 159, 0, .7);
-  border-radius: 6px; padding: 1px 7px; font-size: 12px; font-weight: 900;
-  text-transform: uppercase; letter-spacing: .04em; white-space: nowrap;
-}
-.kds-rejilla.compacta .kds-etiqueta-menu { font-size: 11px; padding: 0 6px; margin-left: 6px; }
 
 /* Gestión → Menús */
 .menus-admin-ayuda { margin: 0; line-height: 1.45; max-width: 900px; }
