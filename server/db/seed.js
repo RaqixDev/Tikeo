@@ -109,6 +109,43 @@ function sembrarDatosIniciales(db, { datosDemo = true } = {}) {
           db.run('INSERT OR IGNORE INTO producto_grupos_modificadores (producto_id, grupo_id) VALUES (?,?)', pid, g);
       });
     });
+
+    // Menú del día de ejemplo (L-V 13:00-16:00), solo si los productos de
+    // la carta demo existen por nombre; si falta alguno se omite ese plato
+    // y si un grupo quedara vacío no se crea el menú.
+    const buscarProducto = (fragmento) =>
+      db.get(
+        "SELECT id FROM productos WHERE activo = 1 AND lower(nombre) LIKE ? ORDER BY id LIMIT 1",
+        `%${fragmento.toLowerCase()}%`
+      )?.id;
+    const gruposMenu = [
+      ['Bebida', 0, 0, [['agua', 0], ['coca-cola', 0], ['cerveza caña', 0], ['copa rioja', 150]]],
+      ['Primero', 1, 1, [['ensalada', 0], ['croquetas', 0], ['patatas bravas', 0]]],
+      ['Segundo', 2, 1, [['paella', 0], ['lubina', 200], ['entrecot', 400], ['pasta', 0]]],
+      ['Postre', 3, 0, [['flan', 0], ['helado', 0], ['tarta', 100]]],
+    ].map(([nombre, tiempo, obligatorio, prods]) => ({
+      nombre, tiempo, obligatorio,
+      productos: prods
+        .map(([fragmento, suplemento]) => ({ producto_id: buscarProducto(fragmento), suplemento }))
+        .filter((p) => p.producto_id),
+    }));
+    if (gruposMenu.every((g) => g.productos.length)) {
+      const menuId = db.run(
+        `INSERT INTO menus (nombre, precio, impuesto_pct, activo, dias, hora_desde, hora_hasta, orden)
+         VALUES ('Menú del día', 1450, 10, 1, '1,2,3,4,5', '13:00', '16:00', 0)`
+      ).id;
+      gruposMenu.forEach((g, i) => {
+        const grupoId = db.run(
+          'INSERT INTO menu_grupos (menu_id, nombre, tiempo, obligatorio, orden) VALUES (?,?,?,?,?)',
+          menuId, g.nombre, g.tiempo, g.obligatorio, i
+        ).id;
+        g.productos.forEach((p, j) =>
+          db.run(
+            'INSERT INTO menu_grupo_productos (grupo_id, producto_id, suplemento, orden) VALUES (?,?,?,?)',
+            grupoId, p.producto_id, p.suplemento, j
+          ));
+      });
+    }
   });
 }
 

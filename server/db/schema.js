@@ -337,6 +337,59 @@ const MIGRACIONES = [
       CREATE INDEX idx_trabajos_impresion_pedido ON trabajos_impresion(pedido_id, id);
     `,
   },
+  {
+    version: 6,
+    nombre: 'menú del día',
+    // Un menú es un precio cerrado con elecciones por grupo/tiempo. Al
+    // pedirse se crea una instancia inseparable de líneas: una línea base
+    // (producto_id NULL, precio cerrado, IVA del menú, ya «enviada/servida»
+    // para no aparecer en cocina ni contar como pendiente) y una línea por
+    // elección con el producto real y precio_unitario = suplemento (IVA del
+    // plato). Así totales, IVA, caja e informes cuadran sin doble conteo:
+    // el dinero vive en la base y en los suplementos; las elecciones cuentan
+    // como unidades. `menu_instancia` agrupa las líneas de un mismo menú
+    // pedido y las columnas menu_* son la copia (snapshot) de cómo se pidió.
+    sql: `
+      CREATE TABLE menus (
+        id INTEGER PRIMARY KEY,
+        nombre TEXT NOT NULL,
+        precio INTEGER NOT NULL DEFAULT 0, -- céntimos, IVA incluido, precio cerrado
+        impuesto_pct REAL NOT NULL DEFAULT 10,
+        activo INTEGER NOT NULL DEFAULT 1,
+        dias TEXT NOT NULL DEFAULT '1,2,3,4,5,6,7', -- lunes=1 .. domingo=7
+        hora_desde TEXT,           -- 'HH:MM'; NULL con hora_hasta = todo el día
+        hora_hasta TEXT,           -- 'HH:MM' (excluida); menor que desde = cruza medianoche
+        orden INTEGER NOT NULL DEFAULT 0,
+        actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+
+      CREATE TABLE menu_grupos (
+        id INTEGER PRIMARY KEY,
+        menu_id INTEGER NOT NULL REFERENCES menus(id) ON DELETE CASCADE,
+        nombre TEXT NOT NULL,      -- 'Bebida', 'Primero', 'Segundo', 'Postre'...
+        tiempo INTEGER NOT NULL DEFAULT 1 CHECK (tiempo IN (0,1,2,3)),
+        obligatorio INTEGER NOT NULL DEFAULT 1,
+        orden INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX idx_menu_grupos_menu ON menu_grupos(menu_id);
+
+      CREATE TABLE menu_grupo_productos (
+        grupo_id INTEGER NOT NULL REFERENCES menu_grupos(id) ON DELETE CASCADE,
+        producto_id INTEGER NOT NULL REFERENCES productos(id) ON DELETE CASCADE,
+        suplemento INTEGER NOT NULL DEFAULT 0, -- céntimos sobre el precio cerrado
+        orden INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (grupo_id, producto_id)
+      );
+
+      ALTER TABLE lineas_pedido ADD COLUMN menu_instancia TEXT;
+      ALTER TABLE lineas_pedido ADD COLUMN menu_id INTEGER REFERENCES menus(id) ON DELETE SET NULL;
+      ALTER TABLE lineas_pedido ADD COLUMN menu_nombre TEXT;
+      ALTER TABLE lineas_pedido ADD COLUMN menu_grupo_nombre TEXT;
+      ALTER TABLE lineas_pedido ADD COLUMN menu_es_base INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE lineas_pedido ADD COLUMN suplemento INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX idx_lineas_menu_instancia ON lineas_pedido(menu_instancia);
+    `,
+  },
 ];
 
 module.exports = { MIGRACIONES };
