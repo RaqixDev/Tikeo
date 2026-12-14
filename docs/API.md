@@ -71,7 +71,10 @@ Respuesta:
                   "codigo_barras", "precio_libre", "disponible", "orden", "activo", "grupos_modificadores": [1, 3] }],
   "grupos_modificadores": [{ "id", "nombre", "obligatorio", "multiple", "orden", "activo" }],
   "modificadores": [{ "id", "grupo_id", "nombre", "precio", "orden", "activo" }],
-  "impuestos": [...], "metodos_pago": [{ "id", "nombre", "tipo": "efectivo|tarjeta|otro" }]
+  "impuestos": [...], "metodos_pago": [{ "id", "nombre", "tipo": "efectivo|tarjeta|otro" }],
+  "menus": [{ "id", "nombre", "precio", "impuesto_pct", "dias", "hora_desde", "hora_hasta",
+              "disponible_ahora", "grupos": [{ "id", "nombre", "tiempo", "obligatorio",
+              "productos": [{ "producto_id", "nombre", "precio", "disponible", "suplemento" }] }] }]
 }
 ```
 
@@ -84,6 +87,9 @@ Estrategia recomendada para el comandero:
 pero no se puede pedir. Añadirlo a un pedido (o aumentar la cantidad de una línea suya) responde
 **409** `conflicto` con un mensaje tipo «Producto agotado: Lubina del día». Cambiar `disponible`
 es `PUT /api/productos/:id` con `{ "disponible": 0 }` y requiere rol encargado.
+
+`menus` trae los menús del día activos con sus grupos (ver «Menús del día»); en una descarga
+incremental trae solo los cambiados desde `desde`, incluidos los desactivados (`activo: 0`).
 
 ## Sala
 
@@ -107,6 +113,8 @@ GET   /api/pedidos/:id            → pedido completo (ver abajo)
 PATCH /api/pedidos/:id            { comensales?, nombre?, notas?, descuento_pct?, version? }
 POST  /api/pedidos/:id/lineas     { lineas: [{ producto_id, cantidad, modificadores: [ids], notas, precio?, tiempo? }] }
                                    (precio solo en productos de precio libre; línea libre: { nombre, precio, impuesto_pct, tiempo? })
+POST  /api/pedidos/:id/menus      { menu_id, elecciones: [{ grupo_id, producto_id|null, notas? }], forzar? }
+                                   añade un menú del día entero (ver «Menús del día»)
 PATCH /api/pedidos/:id/lineas/:l  { cantidad?, notas?, precio?, tiempo? }   (solo líneas pendientes)
 DELETE /api/pedidos/:id/lineas/:l?motivo=...   pendiente → se borra; enviada → se anula (encargado)
 POST  /api/pedidos/:id/enviar     marca lo pendiente como enviado e imprime las comandas
@@ -130,6 +138,7 @@ El pedido completo:
   "lineas": [{ "id", "producto_id", "nombre", "cantidad", "precio_unitario", "impuesto_pct",
                "modificadores": [{ "id", "nombre", "precio" }], "notas",
                "tiempo": 0, "estado": "pendiente|enviado|anulado", "usuario_nombre",
+               "menu_instancia", "menu_id", "menu_nombre", "menu_grupo_nombre", "menu_es_base", "suplemento",
                "creado_en", "enviado_en", "marchado_en", "estado_cocina", "preparando_en", "listo_en", "servido_en" }],
   "pagos": [{ "metodo_nombre", "metodo_tipo", "importe", "entregado", "cambio" }] }
 ```
@@ -163,6 +172,89 @@ El evento WebSocket `comanda` incluye `tiempos` y `marcha`. Cada elemento de `co
 intento falló. Sin impresora real (tipo `ninguna`, inactiva o sin configurar) no se encola
 nada y la respuesta lleva `sin_impresora: true`.
 
+### Menús del día
+
+Un menú es un **precio cerrado con elecciones por grupo**: bebida (tiempo 0), primero (1),
+segundo (2) y postre (3), cada grupo obligatorio u opcional, con un suplemento opcional por
+plato. Se ofrece solo en su franja: `dias` es una lista con lunes=1 … domingo=7
+(`"1,2,3,4,5"` = lunes a viernes) y `hora_desde`/`hora_hasta` en `HH:MM` (la hora de fin es
+excluida: 13:00–16:00 deja de ofrecerse a las 16:00; sin horas, todo el día; una franja con
+fin menor que el inicio cruza la medianoche y pasada las 00:00 manda el día anterior).
+
+```http
+GET    /api/menus                  menús activos con grupos y disponible_ahora (cualquier rol)
+GET    /api/menus?todos=1          también los desactivados (encargado)
+GET    /api/menus/:id              un menú con sus grupos
+POST   /api/menus                  crear (encargado) → 201
+PUT    /api/menus/:id              editar (encargado): campos sueltos; si viene grupos, los sustituye
+DELETE /api/menus/:id              desactivar, borrado lógico (encargado)
+POST   /api/menus/:id/duplicar     copia con « (copia)», nace desactivada (encargado) → 201
+POST   /api/pedidos/:id/menus      { menu_id, elecciones: [{ grupo_id, producto_id|null, notas? }], forzar? }
+```
+
+Un menú, tal como lo devuelven `GET /api/menus` y el catálogo:
+
+```json
+{ "id": 1, "nombre": "Menú del día", "precio": 1450, "impuesto_pct": 10, "activo": 1,
+  "dias": "1,2,3,4,5", "hora_desde": "13:00", "hora_hasta": "16:00", "orden": 0,
+  "disponible_ahora": true, "actualizado_en": "...",
+  "grupos": [{ "id": 2, "menu_id": 1, "nombre": "Segundo", "tiempo": 2, "obligatorio": 1, "orden": 2,
+    "productos": [{ "producto_id": 21, "nombre": "Lubina a la plancha", "nombre_corto": null,
+                    "precio": 1950, "disponible": 1, "activo": 1, "impuesto_pct": 10,
+                    "suplemento": 200, "orden": 1 }] }] }
+```
+
+Al crear/editar, `precio` y `suplemento` van en céntimos (≥ 0), `impuesto_pct` es el IVA del
+menú (10 por defecto), `dias` acepta `"1,2,3,4,5"` o `[1,2,3,4,5]`, las horas van juntas o
+ninguna, y cada grupo necesita al menos un producto existente (sin repetir dentro del grupo).
+Datos inválidos responden **400**. Crear, editar, desactivar y duplicar emite el evento
+WebSocket `catalogo` con `{ tabla: "menus", id }`.
+
+**Pedir un menú** (`POST /api/pedidos/:id/menus`) devuelve el pedido completo más
+`menu_instancia`, el identificador que agrupa las líneas creadas:
+
+- Una elección por grupo. Grupo obligatorio sin elección (o con `producto_id: null`) → **400**.
+  Grupo opcional con `producto_id: null` o ausente → sin esa elección y **sin descontar precio**
+  («sin postre»). Producto que no pertenece al grupo, o grupo de otro menú → **400**.
+- Plato **agotado (86)** o desactivado → **409** nombrando el plato, y no se crea ninguna línea
+  (nada de medios menús). Menú desactivado → **409**; menú inexistente → **404**.
+- **Fuera de franja**: un camarero recibe **409** («no se ofrece ahora»). Un encargado puede
+  forzarlo con `"forzar": true`; queda en auditoría con acción `menu_forzado`. Un camarero que
+  intente forzar recibe **403**. Dentro de franja puede pedirlo cualquiera.
+
+Por dentro, el menú pedido es una **instancia inseparable de líneas** (todas con el mismo
+`menu_instancia`, `menu_id` y `menu_nombre`, como copia de cómo se pidió):
+
+- **Línea base** (`menu_es_base: 1`): `producto_id: null`, nombre y precio cerrado del menú,
+  IVA del menú, cantidad 1, tiempo 1, sin impresora y ya `enviado`/`servido`, para que no
+  aparezca en cocina ni cuente como pendiente de enviar.
+- **Una línea por elección**: producto real, `precio_unitario` = suplemento (también en
+  `suplemento`), IVA del plato, `menu_grupo_nombre`, tiempo del grupo e impresora del
+  producto/familia. Se envía y se marcha como cualquier línea; en la comanda impresa sale
+  marcada «(Menú)» y en el KDS trae `menu_nombre`/`menu_instancia`/`menu_grupo_nombre`.
+
+Así el total es precio cerrado + suplementos al céntimo, el desglose de IVA pone la base al
+IVA del menú y cada suplemento al IVA de su plato, y cambiar mañana el menú o la carta no
+altera lo ya pedido. En la cuenta y el ticket sale **una línea de menú** con el total
+(base + suplementos) y las elecciones debajo en menor, con su suplemento si lo tiene.
+
+Reglas de la instancia:
+
+- **No se modifica**: cambiar cantidad, precio o tiempo de una línea de menú responde **409**
+  (se elimina el menú entero antes de enviarlo y se vuelve a pedir). Las notas de una
+  elección sí se pueden cambiar mientras no se haya enviado.
+- **Eliminar**: antes de enviar cualquier elección, eliminar cualquier línea de la instancia
+  borra el menú entero. Con elecciones enviadas, una elección enviada se anula como siempre
+  (encargado y motivo) y la base permanece con su precio; una elección aún pendiente se puede
+  quitar sola sin tocar el precio. La base no se puede anular suelta mientras queden
+  elecciones activas (**409**); sin ellas, quitarla exige encargado si algo llegó a enviarse.
+- **Dividir y traspasar**: en `cobrar` con `lineas` y en `mover` con `lineas`, seleccionar una
+  elección (o la base) mueve la instancia entera; una cantidad parcial de una línea de menú
+  responde **400**. El ticket rectificativo copia la instancia entera en negativo.
+- **Informes sin doble conteo**: en caja, la base suma en la familia «Menús» por su precio
+  cerrado y en `por_producto` como el menú; cada elección suma unidades en su familia y en
+  `por_producto`, pero solo su suplemento.
+
 ### Cocina (KDS)
 
 Pantalla de cocina/barra: convive con la comanda impresa, no la sustituye.
@@ -184,6 +276,7 @@ Cada tarjeta: `{ id, pedido_id, mesa_id, mesa_nombre, nombre, comensales, usuari
 impresora_id, impresora_nombre, enviado_en, marchado_en, minutos, estado_cocina, anulada,
 terminada, terminado_en, pendientes_envio, progreso: { listas, total }, lineas: [{ id, nombre, cantidad, modificadores, notas, tiempo,
 tiempo_nombre, tiempo_etiqueta, impresora_id, impresora_nombre, estado, estado_cocina,
+menu_instancia, menu_id, menu_nombre, menu_grupo_nombre,
 anulada, anulado_motivo, enviado_en, marchado_en, preparando_en, listo_en, servido_en }],
 secciones: [{ tiempo, tiempo_nombre, tiempo_etiqueta, lineas }] }`. Las líneas van ordenadas
 por tiempo (bebidas, 1º, 2º, postre) y `secciones` las agrupa bajo su encabezado, solo con
@@ -332,6 +425,10 @@ GET  /api/caja/turnos          historial de turnos (encargado)
 GET  /api/caja/turnos/:id/informe
 ```
 
+El informe desglosa `por_metodo`, `por_familia`, `por_producto`, `por_impuesto` y
+`por_usuario`. Los menús del día no duplican: la familia «Menús» lleva el precio cerrado y
+las elecciones cuentan unidades con solo su suplemento (ver «Menús del día»).
+
 ## Tiempo real (WebSocket)
 
 Conexión: `ws://<IP>:3001/ws?token=<token>`. El servidor manda un ping cada 30 s.
@@ -364,3 +461,5 @@ DELETE /api/<tabla>/:id        desactivar (borrado lógico: el histórico se con
 ```
 
 Los productos aceptan `grupos_modificadores: [ids]`. Los usuarios aceptan `pin`, que nunca se devuelve.
+Los menús del día no usan este CRUD genérico: tienen sus rutas propias en `/api/menus`
+(ver «Menús del día»).
