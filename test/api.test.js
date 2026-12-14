@@ -372,7 +372,7 @@ test('migración v3 sobre una base v2', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6]);
       assert.equal(db.get('SELECT tiempo_defecto FROM familias WHERE id = 1').tiempo_defecto, 1);
       const linea = db.get('SELECT tiempo, marchado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 1);
@@ -730,7 +730,7 @@ test('migración v4 sobre una base v3', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6]);
       const linea = db.get('SELECT tiempo, estado_cocina, preparando_en, listo_en, servido_en, anulado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 2);
       assert.equal(linea.estado_cocina, 'pendiente');
@@ -964,7 +964,7 @@ test('migración v5 sobre una base v4', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6]);
       const columnas = db.all('PRAGMA table_info(trabajos_impresion)').map((c) => c.name);
       for (const col of ['impresora_id', 'impresora_nombre', 'tipo_impresora', 'direccion', 'ancho_caracteres',
         'tipo', 'pedido_id', 'texto', 'estado', 'intentos', 'ultimo_error', 'creado_en',
@@ -1022,7 +1022,7 @@ test('copias: listar con resumen, permisos y copia manual auditada', async () =>
     assert.equal(creada.estado, 200);
     assert.match(creada.datos.nombre, /^tikeo-.*\.db$/);
     assert.equal(creada.datos.resumen.negocio, 'Mi Restaurante');
-    assert.equal(creada.datos.resumen.version_esquema, 5);
+    assert.equal(creada.datos.resumen.version_esquema, 6);
     assert.ok(creada.datos.resumen.productos > 20);
     assert.ok(creada.datos.resumen.mesas > 0);
 
@@ -1127,8 +1127,8 @@ test('estado del sistema, logs sin secretos y diagnóstico', async () => {
     assert.equal(estado.estado, 200);
     assert.equal(estado.datos.version_api, 1);
     assert.ok(estado.datos.version_app);
-    assert.equal(estado.datos.version_esquema, 5);
-    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5]);
+    assert.equal(estado.datos.version_esquema, 6);
+    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5, 6]);
     assert.ok(estado.datos.tamano_db_bytes > 0);
     assert.ok(estado.datos.ultimo_backup.nombre.endsWith('.db'));
     assert.ok(estado.datos.ultimo_backup.antiguedad_horas < 1);
@@ -1154,6 +1154,653 @@ test('estado del sistema, logs sin secretos y diagnóstico', async () => {
     assert.doesNotMatch(texto, /pin_hash|sesiones|Bearer/);
   } finally {
     await srv.cerrar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  }
+});
+
+// ---------- Menú del día (0.3a) ----------
+
+let tokenEncargado;
+async function entrarEncargado() {
+  if (!tokenEncargado)
+    tokenEncargado = (await api('POST', '/auth/login', { pin: '3333' }, null)).datos.token;
+  return tokenEncargado;
+}
+async function productoDemo(nombre) {
+  const cat = (await api('GET', '/catalogo')).datos;
+  return cat.productos.find((p) => p.nombre === nombre);
+}
+// Menú de prueba ofrecido siempre (todos los días, sin franja horaria).
+async function crearMenuPrueba(nombre, grupos, extra = {}) {
+  const r = await api('POST', '/menus', {
+    nombre, precio: 1450, impuesto_pct: 10, dias: '1,2,3,4,5,6,7',
+    hora_desde: null, hora_hasta: null, grupos, ...extra,
+  });
+  assert.equal(r.estado, 201, JSON.stringify(r.datos));
+  return r.datos;
+}
+const grupoDe = (menu, nombre) => menu.grupos.find((g) => g.nombre === nombre);
+const eleccion = (menu, grupo, productoId) => ({ grupo_id: grupoDe(menu, grupo).id, producto_id: productoId });
+
+test('menús: semilla demo, catálogo, CRUD, duplicar y validaciones', async () => {
+  const encargado = await entrarEncargado();
+  const menus = (await api('GET', '/menus', null, tokenCamarero)).datos;
+  const demo = menus.find((m) => m.nombre === 'Menú del día');
+  assert.ok(demo, 'la carta demo trae el menú del día');
+  assert.equal(demo.precio, 1450);
+  assert.equal(demo.impuesto_pct, 10);
+  assert.equal(demo.dias, '1,2,3,4,5');
+  assert.equal(demo.hora_desde, '13:00');
+  assert.equal(demo.hora_hasta, '16:00');
+  assert.equal(typeof demo.disponible_ahora, 'boolean');
+  assert.deepEqual(demo.grupos.map((g) => [g.nombre, g.tiempo, g.obligatorio]),
+    [['Bebida', 0, 0], ['Primero', 1, 1], ['Segundo', 2, 1], ['Postre', 3, 0]]);
+  assert.deepEqual(grupoDe(demo, 'Bebida').productos.map((p) => [p.nombre, p.suplemento]),
+    [['Agua 50cl', 0], ['Coca-Cola', 0], ['Cerveza caña', 0], ['Copa Rioja', 150]]);
+  assert.deepEqual(grupoDe(demo, 'Primero').productos.map((p) => p.nombre),
+    ['Ensalada mixta', 'Croquetas caseras', 'Patatas bravas']);
+  assert.deepEqual(grupoDe(demo, 'Segundo').productos.map((p) => [p.nombre, p.suplemento]),
+    [['Paella (ración)', 0], ['Lubina a la plancha', 200], ['Entrecot', 400], ['Pasta carbonara', 0]]);
+  assert.deepEqual(grupoDe(demo, 'Postre').productos.map((p) => [p.nombre, p.suplemento]),
+    [['Flan casero', 0], ['Helado', 0], ['Tarta de queso', 100]]);
+  assert.ok(grupoDe(demo, 'Bebida').productos.every((p) => p.disponible === 1 && p.precio > 0));
+
+  // El catálogo para comanderos incluye los menús activos con grupos.
+  const cat = (await api('GET', '/catalogo', null, tokenCamarero)).datos;
+  assert.ok(cat.menus.some((m) => m.id === demo.id && m.grupos.length === 4));
+
+  // Un camarero ni crea ni ve los desactivados.
+  assert.equal((await api('POST', '/menus', { nombre: 'X', precio: 100, grupos: [] }, tokenCamarero)).estado, 403);
+  assert.equal((await api('GET', '/menus?todos=1', null, tokenCamarero)).estado, 403);
+
+  const ensalada = await productoDemo('Ensalada mixta');
+  const paella = await productoDemo('Paella (ración)');
+  const flan = await productoDemo('Flan casero');
+  const creado = await api('POST', '/menus', {
+    nombre: 'Menú prueba CRUD', precio: 1200, dias: [1, 2, 3, 4, 5],
+    hora_desde: '13:00', hora_hasta: '16:00',
+    grupos: [
+      { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }] },
+      { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: paella.id, suplemento: 100 }] },
+    ],
+  }, encargado);
+  assert.equal(creado.estado, 201);
+  assert.equal(creado.datos.dias, '1,2,3,4,5');
+  assert.equal(creado.datos.impuesto_pct, 10);
+  assert.equal(grupoDe(creado.datos, 'Segundo').productos[0].suplemento, 100);
+  const menuId = creado.datos.id;
+
+  // Validaciones de configuración.
+  const baseValida = {
+    nombre: 'Menú inválido', precio: 1000,
+    grupos: [{ nombre: 'Primero', tiempo: 1, productos: [{ producto_id: ensalada.id }] }],
+  };
+  assert.equal((await api('POST', '/menus', { ...baseValida, dias: '9' }, encargado)).estado, 400);
+  assert.equal((await api('POST', '/menus', { ...baseValida, dias: '' }, encargado)).estado, 400);
+  assert.equal((await api('POST', '/menus', { ...baseValida, hora_desde: '25:00', hora_hasta: '16:00' }, encargado)).estado, 400);
+  assert.equal((await api('POST', '/menus', { ...baseValida, hora_desde: '13:00' }, encargado)).estado, 400);
+  assert.equal((await api('POST', '/menus', { ...baseValida, hora_desde: '13:00', hora_hasta: '13:00' }, encargado)).estado, 400);
+  assert.equal((await api('POST', '/menus', { ...baseValida, precio: -1 }, encargado)).estado, 400);
+  assert.equal((await api('POST', '/menus', { ...baseValida, grupos: [] }, encargado)).estado, 400);
+  assert.equal((await api('POST', '/menus', {
+    ...baseValida, grupos: [{ nombre: 'Primero', tiempo: 9, productos: [{ producto_id: ensalada.id }] }],
+  }, encargado)).estado, 400);
+  assert.equal((await api('POST', '/menus', {
+    ...baseValida, grupos: [{ nombre: 'Primero', tiempo: 1, productos: [] }],
+  }, encargado)).estado, 400);
+  assert.equal((await api('POST', '/menus', {
+    ...baseValida,
+    grupos: [{ nombre: 'Primero', tiempo: 1, productos: [{ producto_id: ensalada.id, suplemento: -50 }] }],
+  }, encargado)).estado, 400);
+  assert.equal((await api('POST', '/menus', {
+    ...baseValida,
+    grupos: [{ nombre: 'Primero', tiempo: 1, productos: [{ producto_id: 999999 }] }],
+  }, encargado)).estado, 400);
+  assert.equal((await api('POST', '/menus', {
+    ...baseValida,
+    grupos: [{ nombre: 'Primero', tiempo: 1, productos: [{ producto_id: ensalada.id }, { producto_id: ensalada.id }] }],
+  }, encargado)).estado, 400);
+
+  // Editar: campos sueltos y sustitución de grupos.
+  assert.equal((await api('PUT', `/menus/${menuId}`, { precio: 1 }, tokenCamarero)).estado, 403);
+  let r = await api('PUT', `/menus/${menuId}`, {
+    precio: 1300,
+    grupos: [
+      { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }] },
+      { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: paella.id, suplemento: 100 }] },
+      { nombre: 'Postre', tiempo: 3, obligatorio: false, productos: [{ producto_id: flan.id }] },
+    ],
+  }, encargado);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.precio, 1300);
+  assert.equal(r.datos.grupos.length, 3);
+
+  // Duplicar: nace desactivada, con grupos y suplementos copiados.
+  assert.equal((await api('POST', `/menus/${menuId}/duplicar`, {}, tokenCamarero)).estado, 403);
+  r = await api('POST', `/menus/${menuId}/duplicar`, {}, encargado);
+  assert.equal(r.estado, 201);
+  assert.equal(r.datos.nombre, 'Menú prueba CRUD (copia)');
+  assert.equal(r.datos.activo, 0);
+  assert.equal(r.datos.precio, 1300);
+  assert.equal(r.datos.grupos.length, 3);
+  assert.equal(grupoDe(r.datos, 'Segundo').productos[0].suplemento, 100);
+  const copiaId = r.datos.id;
+  assert.equal((await api('GET', '/menus', null, tokenCamarero)).datos.some((m) => m.id === copiaId), false);
+  assert.ok((await api('GET', '/menus?todos=1', null, encargado)).datos.some((m) => m.id === copiaId));
+
+  // Desactivar (borrado lógico).
+  assert.equal((await api('DELETE', `/menus/${copiaId}`, null, tokenCamarero)).estado, 403);
+  assert.equal((await api('DELETE', `/menus/${copiaId}`, null, encargado)).estado, 200);
+  assert.equal((await api('DELETE', `/menus/${menuId}`, null, encargado)).estado, 200);
+  assert.equal((await api('GET', '/menus', null, tokenCamarero)).datos.some((m) => m.id === menuId), false);
+  assert.equal((await api('GET', '/menus/999999')).estado, 404);
+});
+
+test('menú: total con suplementos al céntimo, IVA por línea, ticket y snapshot', async () => {
+  const { desgloseImpuestos } = require('../server/services/impresion');
+  const cat = (await api('GET', '/catalogo')).datos;
+  const iva21 = cat.impuestos.find((i) => i.porcentaje === 21);
+  const principales = cat.familias.find((f) => f.nombre === 'Principales');
+  const plato21 = (await api('POST', '/productos', {
+    nombre: 'Plato menú IVA21', precio: 2000, familia_id: principales.id, impuesto_id: iva21.id,
+  })).datos;
+  const copa = await productoDemo('Copa Rioja');
+  const agua = await productoDemo('Agua 50cl');
+  const ensalada = await productoDemo('Ensalada mixta');
+  const paella = await productoDemo('Paella (ración)');
+  const flan = await productoDemo('Flan casero');
+  const menu = await crearMenuPrueba('Menú total', [
+    { nombre: 'Bebida', tiempo: 0, obligatorio: false, productos: [{ producto_id: copa.id, suplemento: 150 }, { producto_id: agua.id }] },
+    { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }] },
+    { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: plato21.id, suplemento: 200 }, { producto_id: paella.id }] },
+    { nombre: 'Postre', tiempo: 3, obligatorio: false, productos: [{ producto_id: flan.id }] },
+  ]);
+
+  const p = (await api('POST', '/pedidos', { nombre: 'Prueba menú total' }, tokenCamarero)).datos;
+  const r = await api('POST', `/pedidos/${p.id}/menus`, {
+    menu_id: menu.id,
+    elecciones: [
+      eleccion(menu, 'Bebida', copa.id),
+      eleccion(menu, 'Primero', ensalada.id),
+      eleccion(menu, 'Segundo', plato21.id),
+      eleccion(menu, 'Postre', null), // sin postre: no descuenta
+    ],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  assert.equal(r.datos.total, 1450 + 150 + 200);
+  assert.equal(r.datos.lineas.length, 4); // base + 3 elecciones
+  assert.ok(r.datos.menu_instancia);
+  assert.ok(r.datos.lineas.every((l) => l.menu_instancia === r.datos.menu_instancia
+    && l.menu_id === menu.id && l.menu_nombre === 'Menú total'));
+  const base = r.datos.lineas.find((l) => l.menu_es_base === 1);
+  assert.equal(base.producto_id, null);
+  assert.equal(base.nombre, 'Menú total');
+  assert.equal(base.precio_unitario, 1450);
+  assert.equal(base.impuesto_pct, 10);
+  assert.equal(base.cantidad, 1);
+  assert.equal(base.impresora_id, null);
+  assert.equal(base.estado, 'enviado');
+  assert.equal(base.estado_cocina, 'servido');
+  const elecciones = r.datos.lineas.filter((l) => !l.menu_es_base);
+  assert.deepEqual(elecciones.map((l) => [l.menu_grupo_nombre, l.nombre, l.precio_unitario, l.suplemento, l.tiempo]),
+    [['Bebida', 'Copa Rioja', 150, 150, 0],
+     ['Primero', 'Ensalada mixta', 0, 0, 1],
+     ['Segundo', 'Plato menú IVA21', 200, 200, 2]]);
+  assert.equal(elecciones[2].impuesto_pct, 21); // el suplemento hereda el IVA del plato
+
+  // Desglose de IVA: base y suplemento de bebida al 10%, suplemento del
+  // segundo al 21%, cuadrando al céntimo con el total.
+  const desglose = desgloseImpuestos(r.datos);
+  assert.deepEqual(desglose, [
+    { pct: 10, base: 1455, cuota: 145, total: 1600 },
+    { pct: 21, base: 165, cuota: 35, total: 200 },
+  ]);
+  assert.equal(desglose.reduce((s, d) => s + d.total, 0), r.datos.total);
+
+  // Cuenta: una línea de menú con el total y las elecciones debajo.
+  const ticket = (await api('GET', `/pedidos/${p.id}/ticket`)).datos.texto;
+  assert.match(ticket, /Menú total\s+18,00/);
+  assert.equal(ticket.match(/Menú total/g).length, 1);
+  assert.match(ticket, /Bebida: Copa Rioja \(\+1,50\)/);
+  assert.match(ticket, /Primero: Ensalada mixta/);
+  assert.match(ticket, /Segundo: Plato menú IVA21 \(\+2,00\)/);
+  assert.doesNotMatch(ticket, /Flan/);
+
+  // Snapshot: cambiar menú, suplemento y carta no mueve lo ya pedido.
+  await api('PUT', `/menus/${menu.id}`, {
+    precio: 9999,
+    grupos: [{ nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: plato21.id, suplemento: 999 }] }],
+  });
+  await api('PUT', `/productos/${plato21.id}`, { precio: 5555, nombre: 'Plato cambiado' });
+  const despues = (await api('GET', `/pedidos/${p.id}`)).datos;
+  assert.equal(despues.total, 1800);
+  assert.equal(despues.lineas.find((l) => l.menu_es_base).precio_unitario, 1450);
+  assert.equal(despues.lineas.find((l) => l.menu_grupo_nombre === 'Segundo').suplemento, 200);
+  assert.equal(despues.lineas.find((l) => l.menu_grupo_nombre === 'Segundo').nombre, 'Plato menú IVA21');
+  await api('PUT', `/productos/${plato21.id}`, { precio: 2000, nombre: 'Plato menú IVA21' });
+
+  // Nada enviado a cocina: un camarero puede anular la cuenta con menú.
+  assert.equal((await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test menú total' }, tokenCamarero)).estado, 200);
+});
+
+test('menú: agotado y elecciones inválidas no crean medias líneas', async () => {
+  const ensalada = await productoDemo('Ensalada mixta');
+  const croquetas = await productoDemo('Croquetas caseras');
+  const paella = await productoDemo('Paella (ración)');
+  const menu = await crearMenuPrueba('Menú agotado', [
+    { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }, { producto_id: croquetas.id }] },
+    { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: paella.id }] },
+  ], { precio: 1000 });
+  const p = (await api('POST', '/pedidos', { nombre: 'Prueba menú agotado' }, tokenCamarero)).datos;
+  const pedir = (elecciones) => api('POST', `/pedidos/${p.id}/menus`, { menu_id: menu.id, elecciones }, tokenCamarero);
+
+  let r = await pedir([eleccion(menu, 'Segundo', paella.id)]);
+  assert.equal(r.estado, 400);
+  assert.match(r.datos.error, /Debes elegir una opción de "Primero"/);
+  r = await pedir([eleccion(menu, 'Primero', paella.id), eleccion(menu, 'Segundo', paella.id)]);
+  assert.equal(r.estado, 400); // la paella no está en el grupo Primero
+  r = await pedir([{ grupo_id: 999999, producto_id: ensalada.id }, eleccion(menu, 'Segundo', paella.id)]);
+  assert.equal(r.estado, 400);
+  r = await pedir([eleccion(menu, 'Primero', null), eleccion(menu, 'Segundo', paella.id)]);
+  assert.equal(r.estado, 400);
+
+  await api('PUT', `/productos/${croquetas.id}`, { disponible: 0 });
+  r = await pedir([eleccion(menu, 'Primero', croquetas.id), eleccion(menu, 'Segundo', paella.id)]);
+  assert.equal(r.estado, 409);
+  assert.match(r.datos.error, /agotado: Croquetas caseras/i);
+  const vacio = (await api('GET', `/pedidos/${p.id}`)).datos;
+  assert.equal(vacio.lineas.length, 0, 'sin medio menú creado');
+  assert.equal(vacio.total, 0);
+  await api('PUT', `/productos/${croquetas.id}`, { disponible: 1 });
+
+  r = await pedir([eleccion(menu, 'Primero', croquetas.id), eleccion(menu, 'Segundo', paella.id)]);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.total, 1000);
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test menú agotado' });
+});
+
+test('menú: marchas por tiempos, comanda marcada y KDS sin línea base', async () => {
+  const cana = await productoDemo('Cerveza caña');
+  const ensalada = await productoDemo('Ensalada mixta');
+  const paella = await productoDemo('Paella (ración)');
+  const flan = await productoDemo('Flan casero');
+  const menu = await crearMenuPrueba('Menú marchas', [
+    { nombre: 'Bebida', tiempo: 0, obligatorio: false, productos: [{ producto_id: cana.id }] },
+    { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }] },
+    { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: paella.id }] },
+    { nombre: 'Postre', tiempo: 3, obligatorio: false, productos: [{ producto_id: flan.id }] },
+  ]);
+  const mesa = (await api('GET', '/sala')).datos.zonas[0].mesas.find((m) => !m.pedido_id);
+  const p = (await api('POST', '/pedidos', { mesa_id: mesa.id, comensales: 2 }, tokenCamarero)).datos;
+  let r = await api('POST', `/pedidos/${p.id}/menus`, {
+    menu_id: menu.id,
+    elecciones: [
+      eleccion(menu, 'Bebida', cana.id), eleccion(menu, 'Primero', ensalada.id),
+      eleccion(menu, 'Segundo', paella.id), eleccion(menu, 'Postre', flan.id),
+    ],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.lineas.length, 5);
+  const pendientesSala = async () =>
+    (await api('GET', '/sala')).datos.zonas.flatMap((z) => z.mesas).find((m) => m.id === mesa.id).pendientes;
+  assert.equal(await pendientesSala(), 4, 'la base no cuenta como pendiente');
+
+  const tarjetaKds = async (extra = '') =>
+    (await api('GET', `/cocina${extra}`, null, tokenCamarero)).datos.comandas.find((t) => t.pedido_id === p.id);
+  assert.equal(await tarjetaKds(), undefined, 'sin enviar no hay tarjeta');
+
+  r = await api('POST', `/pedidos/${p.id}/enviar`, { tiempos: [0, 1] }, tokenCamarero);
+  assert.equal(r.datos.enviadas, 2, 'solo bebida y primero; la base no se envía');
+  const textos = r.datos.comandas.map((c) => c.texto).join('\n');
+  assert.match(textos, /Cerveza caña \(Menú\)/);
+  assert.match(textos, /Ensalada mixta \(Menú\)/);
+  assert.doesNotMatch(textos, /Paella/);
+  assert.equal(await pendientesSala(), 2);
+
+  let tarjeta = await tarjetaKds();
+  assert.equal(tarjeta.lineas.length, 2, 'la línea base no aparece en cocina');
+  assert.deepEqual(tarjeta.secciones.map((s) => s.tiempo), [0, 1]);
+  assert.ok(tarjeta.lineas.every((l) => l.menu_nombre === 'Menú marchas' && l.menu_instancia));
+  assert.deepEqual(tarjeta.lineas.map((l) => l.menu_grupo_nombre), ['Bebida', 'Primero']);
+  assert.equal(tarjeta.pendientes_envio, 2);
+  assert.deepEqual(tarjeta.progreso, { listas: 0, total: 2 });
+
+  r = await api('POST', `/pedidos/${p.id}/marchar`, { tiempo: 2 }, tokenCamarero);
+  assert.equal(r.datos.marchadas, 1);
+  assert.match(r.datos.comandas.map((c) => c.texto).join('\n'), /\*\*\* MARCHA 2º \*\*\*/);
+  assert.match(r.datos.comandas.map((c) => c.texto).join('\n'), /Paella \(ración\) \(Menú\)/);
+  tarjeta = await tarjetaKds();
+  assert.deepEqual(tarjeta.secciones.map((s) => s.tiempo), [0, 1, 2]);
+  assert.equal(tarjeta.pendientes_envio, 1);
+
+  r = await api('POST', `/pedidos/${p.id}/marchar`, { tiempo: 3 }, tokenCamarero);
+  assert.equal(r.datos.marchadas, 1);
+  tarjeta = await tarjetaKds();
+  assert.deepEqual(tarjeta.progreso, { listas: 0, total: 4 });
+  assert.equal(tarjeta.pendientes_envio, 0);
+
+  // Servir la mesa entera: la base no cuenta como línea actualizada.
+  r = await api('POST', '/cocina/tarjeta/estado', { pedido_id: p.id, estado_cocina: 'servido' }, tokenCamarero);
+  assert.equal(r.datos.actualizadas, 4);
+  assert.equal(await tarjetaKds(), undefined);
+  tarjeta = await tarjetaKds('?vista=terminadas');
+  assert.ok(tarjeta && tarjeta.terminada);
+  assert.deepEqual(tarjeta.progreso, { listas: 4, total: 4 });
+
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test menú marchas' });
+});
+
+test('menú: modificar prohibido y reglas de eliminar/anular', async () => {
+  const ensalada = await productoDemo('Ensalada mixta');
+  const paella = await productoDemo('Paella (ración)');
+  const menu = await crearMenuPrueba('Menú eliminar', [
+    { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }] },
+    { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: paella.id }] },
+  ], { precio: 1100 });
+  const pedirMenu = async (nombre) => {
+    const p = (await api('POST', '/pedidos', { nombre }, tokenCamarero)).datos;
+    const r = await api('POST', `/pedidos/${p.id}/menus`, {
+      menu_id: menu.id,
+      elecciones: [eleccion(menu, 'Primero', ensalada.id), eleccion(menu, 'Segundo', paella.id)],
+    }, tokenCamarero);
+    assert.equal(r.estado, 200);
+    return { p, pedido: r.datos };
+  };
+
+  // Antes de enviar: cantidad/precio/tiempo prohibidos, notas sí, y
+  // eliminar una elección borra la instancia entera.
+  const a = await pedirMenu('Prueba menú eliminar A');
+  const elecA = a.pedido.lineas.find((l) => l.menu_grupo_nombre === 'Primero');
+  for (const cambio of [{ cantidad: 2 }, { precio: 1 }, { tiempo: 2 }]) {
+    const r = await api('PATCH', `/pedidos/${a.p.id}/lineas/${elecA.id}`, cambio, tokenCamarero);
+    assert.equal(r.estado, 409, JSON.stringify(cambio));
+    assert.match(r.datos.error, /menú/);
+  }
+  const baseA = a.pedido.lineas.find((l) => l.menu_es_base);
+  assert.equal((await api('PATCH', `/pedidos/${a.p.id}/lineas/${baseA.id}`, { precio: 1 })).estado, 409);
+  let r = await api('PATCH', `/pedidos/${a.p.id}/lineas/${elecA.id}`, { notas: 'sin cebolla' }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.lineas.find((l) => l.id === elecA.id).notas, 'sin cebolla');
+  r = await api('DELETE', `/pedidos/${a.p.id}/lineas/${elecA.id}`, null, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.lineas.length, 0);
+  assert.equal(r.datos.total, 0);
+  await api('POST', `/pedidos/${a.p.id}/anular`, { motivo: 'test' }, tokenCamarero);
+
+  // Con el primero enviado: la base no se anula suelta, la elección enviada
+  // exige encargado y la base permanece con su precio.
+  const b = await pedirMenu('Prueba menú eliminar B');
+  await api('POST', `/pedidos/${b.p.id}/enviar`, { tiempos: [1] }, tokenCamarero);
+  const pedidoB = (await api('GET', `/pedidos/${b.p.id}`)).datos;
+  const baseB = pedidoB.lineas.find((l) => l.menu_es_base);
+  const primeroB = pedidoB.lineas.find((l) => l.menu_grupo_nombre === 'Primero');
+  const segundoB = pedidoB.lineas.find((l) => l.menu_grupo_nombre === 'Segundo');
+  r = await api('DELETE', `/pedidos/${b.p.id}/lineas/${baseB.id}?motivo=x`);
+  assert.equal(r.estado, 409);
+  assert.match(r.datos.error, /elecciones activas/);
+  assert.equal((await api('DELETE', `/pedidos/${b.p.id}/lineas/${primeroB.id}?motivo=x`, null, tokenCamarero)).estado, 403);
+  r = await api('DELETE', `/pedidos/${b.p.id}/lineas/${primeroB.id}?motivo=${encodeURIComponent('no lo quiere')}`);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.total, 1100, 'la base permanece con el precio cerrado');
+  assert.equal(r.datos.lineas.find((l) => l.id === primeroB.id).estado, 'anulado');
+  // La elección aún pendiente se puede quitar sola sin tocar el precio.
+  r = await api('DELETE', `/pedidos/${b.p.id}/lineas/${segundoB.id}`, null, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.total, 1100);
+  // Sin elecciones activas, quitar la base exige encargado.
+  assert.equal((await api('DELETE', `/pedidos/${b.p.id}/lineas/${baseB.id}?motivo=x`, null, tokenCamarero)).estado, 403);
+  r = await api('DELETE', `/pedidos/${b.p.id}/lineas/${baseB.id}?motivo=${encodeURIComponent('menú anulado')}`);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.total, 0);
+  await api('POST', `/pedidos/${b.p.id}/anular`, { motivo: 'test menú eliminar' });
+});
+
+test('menú: dividir y traspasar mueven la instancia entera', async () => {
+  const ensalada = await productoDemo('Ensalada mixta');
+  const paella = await productoDemo('Paella (ración)');
+  const cafe = await productoDemo('Café solo');
+  const cat = (await api('GET', '/catalogo')).datos;
+  const tarjetaPago = cat.metodos_pago.find((m) => m.tipo === 'tarjeta');
+  const menu = await crearMenuPrueba('Menú dividir', [
+    { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }] },
+    { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: paella.id, suplemento: 200 }] },
+  ]);
+  if (!(await api('GET', '/caja')).datos) await api('POST', '/caja/abrir', { fondo_inicial: 10000 });
+
+  const p = (await api('POST', '/pedidos', { nombre: 'Prueba menú dividir' }, tokenCamarero)).datos;
+  let r = await api('POST', `/pedidos/${p.id}/menus`, {
+    menu_id: menu.id,
+    elecciones: [eleccion(menu, 'Primero', ensalada.id), eleccion(menu, 'Segundo', paella.id)],
+  }, tokenCamarero);
+  const instancia = r.datos.menu_instancia;
+  await api('POST', `/pedidos/${p.id}/lineas`, { lineas: [{ producto_id: cafe.id }] }, tokenCamarero);
+  const completo = (await api('GET', `/pedidos/${p.id}`)).datos;
+  assert.equal(completo.total, 1650 + 140);
+  const elecSegundo = completo.lineas.find((l) => l.menu_grupo_nombre === 'Segundo');
+  const elecPrimero = completo.lineas.find((l) => l.menu_grupo_nombre === 'Primero');
+
+  // Cantidad parcial de una elección: imposible, y no se mueve nada.
+  r = await api('POST', `/pedidos/${p.id}/cobrar`, {
+    lineas: [{ id: elecSegundo.id, cantidad: 0.5 }],
+    pagos: [{ metodo_pago_id: tarjetaPago.id }],
+  }, tokenCamarero);
+  assert.equal(r.estado, 400);
+  assert.match(r.datos.error, /entero/);
+  assert.equal((await api('GET', `/pedidos/${p.id}`)).datos.total, 1650 + 140);
+
+  // Seleccionar solo una elección cobra el menú entero aparte.
+  r = await api('POST', `/pedidos/${p.id}/cobrar`, {
+    lineas: [{ id: elecPrimero.id }],
+    pagos: [{ metodo_pago_id: tarjetaPago.id }],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  assert.equal(r.datos.cerrado, true);
+  assert.equal(r.datos.pedido.total, 1650);
+  assert.equal(r.datos.pedido.lineas.length, 3);
+  assert.ok(r.datos.pedido.lineas.every((l) => l.menu_instancia === instancia));
+  const resto = (await api('GET', `/pedidos/${p.id}`)).datos;
+  assert.equal(resto.total, 140);
+  assert.deepEqual(resto.lineas.map((l) => l.nombre), ['Café solo']);
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test menú dividir' }, tokenCamarero);
+
+  // Traspaso parcial a otra mesa seleccionando una elección: viaja entero.
+  const mesasLibres = (await api('GET', '/sala')).datos.zonas.flatMap((z) => z.mesas)
+    .filter((m) => !m.pedido_id);
+  const origen = (await api('POST', '/pedidos', { mesa_id: mesasLibres[0].id }, tokenCamarero)).datos;
+  r = await api('POST', `/pedidos/${origen.id}/menus`, {
+    menu_id: menu.id,
+    elecciones: [eleccion(menu, 'Primero', ensalada.id), eleccion(menu, 'Segundo', paella.id)],
+  }, tokenCamarero);
+  const elecOrigen = r.datos.lineas.find((l) => l.menu_grupo_nombre === 'Segundo');
+  r = await api('POST', `/pedidos/${origen.id}/mover`, {
+    mesa_id: mesasLibres[1].id, lineas: [elecOrigen.id],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.mesa_id, mesasLibres[1].id);
+  assert.equal(r.datos.total, 1650);
+  assert.equal(r.datos.lineas.length, 3);
+  assert.equal((await api('GET', `/pedidos/${origen.id}`)).estado, 404);
+  await api('POST', `/pedidos/${r.datos.id}/anular`, { motivo: 'test menú mover' });
+});
+
+test('menú: fuera de franja solo forzado por encargado y auditado', async () => {
+  // Franja que cruza la medianoche: pasada las 00:00 manda el día anterior.
+  const { disponibleEn } = require('../server/services/menus');
+  const nocturno = { dias: '5', hora_desde: '20:00', hora_hasta: '02:00' }; // viernes noche
+  assert.equal(disponibleEn(nocturno, new Date(2026, 11, 18, 21, 0)), true); // viernes 21:00
+  assert.equal(disponibleEn(nocturno, new Date(2026, 11, 19, 1, 0)), true); // sábado 01:00
+  assert.equal(disponibleEn(nocturno, new Date(2026, 11, 19, 21, 0)), false); // sábado noche no
+  assert.equal(disponibleEn(nocturno, new Date(2026, 11, 18, 19, 59)), false);
+
+  const encargado = await entrarEncargado();
+  const ensalada = await productoDemo('Ensalada mixta');
+  const diaHoy = ((new Date().getDay() + 6) % 7) + 1;
+  const otroDia = (diaHoy % 7) + 1;
+  const menu = await crearMenuPrueba('Menú fuera franja', [
+    { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }] },
+  ], { precio: 1000, dias: String(otroDia) });
+  assert.equal(menu.disponible_ahora, false);
+
+  const p = (await api('POST', '/pedidos', { nombre: 'Prueba menú franja' }, tokenCamarero)).datos;
+  const elecciones = [eleccion(menu, 'Primero', ensalada.id)];
+  let r = await api('POST', `/pedidos/${p.id}/menus`, { menu_id: menu.id, elecciones }, tokenCamarero);
+  assert.equal(r.estado, 409);
+  assert.match(r.datos.error, /no se ofrece ahora/);
+  r = await api('POST', `/pedidos/${p.id}/menus`, { menu_id: menu.id, elecciones, forzar: true }, tokenCamarero);
+  assert.equal(r.estado, 403);
+  assert.equal((await api('GET', `/pedidos/${p.id}`)).datos.lineas.length, 0);
+  r = await api('POST', `/pedidos/${p.id}/menus`, { menu_id: menu.id, elecciones, forzar: true }, encargado);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.total, 1000);
+  const auditoria = (await api('GET', '/auditoria')).datos;
+  const forzado = auditoria.find((a) => a.accion === 'menu_forzado');
+  assert.ok(forzado, 'el forzado queda auditado');
+  assert.match(forzado.detalle, /Menú fuera franja/);
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test menú franja' });
+
+  // Hora inyectable: el menú demo L-V 13:00-16:00 según el reloj del servidor.
+  let fechaFalsa = new Date(2026, 11, 14, 13, 30); // lunes
+  const srv2 = await crearServidor({
+    ficheroDb: ':memory:', puerto: 0, host: '127.0.0.1', log: () => {},
+    relojMenus: () => fechaFalsa,
+  });
+  try {
+    const entrar = await fetch(`http://127.0.0.1:${srv2.puerto}/api/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: '1111' }),
+    }).then((x) => x.json());
+    const demoAhora = async () => {
+      const lista = await fetch(`http://127.0.0.1:${srv2.puerto}/api/menus`, {
+        headers: { Authorization: `Bearer ${entrar.token}` },
+      }).then((x) => x.json());
+      return lista.find((m) => m.nombre === 'Menú del día').disponible_ahora;
+    };
+    assert.equal(await demoAhora(), true, 'lunes 13:30 se ofrece');
+    fechaFalsa = new Date(2026, 11, 14, 16, 0);
+    assert.equal(await demoAhora(), false, 'a las 16:00 ya no');
+    fechaFalsa = new Date(2026, 11, 19, 13, 30); // sábado
+    assert.equal(await demoAhora(), false, 'el sábado no');
+  } finally {
+    await srv2.cerrar();
+  }
+});
+
+test('menú: caja e informes sin duplicar, ticket con IVA y rectificativo', async () => {
+  const ensalada = await productoDemo('Ensalada mixta');
+  const plato21 = await productoDemo('Plato menú IVA21');
+  const cat = (await api('GET', '/catalogo')).datos;
+  const tarjetaPago = cat.metodos_pago.find((m) => m.tipo === 'tarjeta');
+  const menu = await crearMenuPrueba('Menú caja', [
+    { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }] },
+    { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: plato21.id, suplemento: 200 }] },
+  ]);
+
+  // Turno limpio para cifras exactas.
+  const cajaAntes = (await api('GET', '/caja')).datos;
+  if (cajaAntes)
+    await api('POST', '/caja/cerrar', { efectivo_contado: cajaAntes.informe.efectivo_esperado });
+  await api('POST', '/caja/abrir', { fondo_inicial: 5000 });
+
+  const p = (await api('POST', '/pedidos', { nombre: 'Prueba menú caja' }, tokenCamarero)).datos;
+  let r = await api('POST', `/pedidos/${p.id}/menus`, {
+    menu_id: menu.id,
+    elecciones: [eleccion(menu, 'Primero', ensalada.id), eleccion(menu, 'Segundo', plato21.id)],
+  }, tokenCamarero);
+  const instancia = r.datos.menu_instancia;
+  r = await api('POST', `/pedidos/${p.id}/cobrar`, {
+    pagos: [{ metodo_pago_id: tarjetaPago.id }],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.pedido.total, 1650);
+  assert.match(r.datos.texto_ticket, /Menú caja\s+16,50/);
+  assert.match(r.datos.texto_ticket, /Segundo: Plato menú IVA21 \(\+2,00\)/);
+  assert.match(r.datos.texto_ticket, /13,18/); // base del 10%
+  assert.match(r.datos.texto_ticket, /1,65/); // base del 21% (solo suplemento)
+
+  const informe = (await api('GET', '/caja')).datos.informe;
+  assert.equal(informe.ventas_total, 1650);
+  const famMenus = informe.por_familia.find((f) => f.nombre === 'Menús');
+  assert.deepEqual([famMenus.unidades, famMenus.total], [1, 1450]);
+  const famPrincipales = informe.por_familia.find((f) => f.nombre === 'Principales');
+  assert.deepEqual([famPrincipales.unidades, famPrincipales.total], [1, 200],
+    'la elección suma unidad y solo su suplemento');
+  assert.equal(informe.por_familia.reduce((s, f) => s + f.total, 0), 1650);
+  const prodMenu = informe.por_producto.find((x) => x.nombre === 'Menú caja');
+  assert.deepEqual([prodMenu.unidades, prodMenu.total], [1, 1450]);
+  const prodPlato = informe.por_producto.find((x) => x.nombre === 'Plato menú IVA21');
+  assert.deepEqual([prodPlato.unidades, prodPlato.total], [1, 200]);
+  assert.deepEqual(informe.por_impuesto, [
+    { pct: 10, base: 1318, cuota: 132, total: 1450 },
+    { pct: 21, base: 165, cuota: 35, total: 200 },
+  ]);
+
+  // Rectificativo: copia la instancia entera en negativo.
+  r = await api('POST', `/pedidos/${p.id}/rectificar`, { motivo: 'test menú caja' });
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.pedido.total, -1650);
+  assert.equal(r.datos.pedido.lineas.length, 3);
+  assert.ok(r.datos.pedido.lineas.every((l) => l.menu_instancia === instancia));
+  assert.equal(r.datos.pedido.lineas.find((l) => l.menu_es_base).cantidad, -1);
+  assert.match(r.datos.texto_ticket, /Menú caja\s+-16,50/);
+  assert.match(r.datos.texto_ticket, /Segundo: Plato menú IVA21 \(-2,00\)/);
+
+  const cajaFinal = (await api('GET', '/caja')).datos;
+  r = await api('POST', '/caja/cerrar', { efectivo_contado: cajaFinal.informe.efectivo_esperado });
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.informe.ventas_total, 0);
+  assert.equal(r.datos.informe.devoluciones.total, -1650);
+});
+
+test('migración v6 sobre una base v5', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRACIONES } = require('../server/db/schema');
+  const { abrirBaseDatos } = require('../server/db');
+
+  const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'tikeo-v5-'));
+  const fichero = path.join(carpeta, 'tikeo.db');
+  try {
+    const vieja = new DatabaseSync(fichero);
+    vieja.exec('CREATE TABLE migraciones (version INTEGER PRIMARY KEY, nombre TEXT, aplicada_en TEXT)');
+    for (const m of MIGRACIONES.filter((x) => x.version <= 5)) {
+      vieja.exec(m.sql);
+      vieja.prepare('INSERT INTO migraciones (version, nombre) VALUES (?, ?)').run(m.version, m.nombre);
+    }
+    vieja.prepare("INSERT INTO usuarios (nombre, pin_hash, rol) VALUES ('Admin', 'x', 'admin')").run();
+    vieja.prepare("INSERT INTO familias (nombre, tiempo_defecto) VALUES ('Principales', 2)").run();
+    vieja.prepare("INSERT INTO productos (familia_id, nombre, precio) VALUES (1, 'Entrecot', 2200)").run();
+    vieja.prepare("INSERT INTO pedidos (nombre) VALUES ('Mesa antigua')").run();
+    vieja.prepare(
+      "INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, precio_unitario, tiempo, estado) VALUES (1, 1, 'Entrecot', 2200, 2, 'enviado')"
+    ).run();
+    vieja.close();
+
+    const db = abrirBaseDatos(fichero);
+    try {
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6]);
+      const tablas = db.all("SELECT name FROM sqlite_master WHERE type = 'table'").map((t) => t.name);
+      for (const tabla of ['menus', 'menu_grupos', 'menu_grupo_productos'])
+        assert.ok(tablas.includes(tabla), `falta la tabla ${tabla}`);
+      const columnasMenu = db.all('PRAGMA table_info(menus)').map((c) => c.name);
+      for (const col of ['nombre', 'precio', 'impuesto_pct', 'activo', 'dias', 'hora_desde', 'hora_hasta', 'orden', 'actualizado_en'])
+        assert.ok(columnasMenu.includes(col), `falta la columna menus.${col}`);
+      // La línea antigua queda intacta, con los campos de menú a cero/nulo.
+      const linea = db.get(
+        'SELECT nombre, precio_unitario, tiempo, menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento FROM lineas_pedido WHERE id = 1'
+      );
+      assert.deepEqual({ ...linea }, {
+        nombre: 'Entrecot', precio_unitario: 2200, tiempo: 2,
+        menu_instancia: null, menu_id: null, menu_nombre: null,
+        menu_grupo_nombre: null, menu_es_base: 0, suplemento: 0,
+      });
+      // Sin datos demo en una base existente: ningún menú se inyecta solo.
+      assert.equal(db.get('SELECT COUNT(*) AS n FROM menus').n, 0);
+    } finally {
+      db.close();
+    }
+  } finally {
     fs.rmSync(carpeta, { recursive: true, force: true });
   }
 });
