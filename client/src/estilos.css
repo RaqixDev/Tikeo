@@ -579,6 +579,14 @@ select.campo { appearance: auto; }
 }
 .menu-aviso-forzar { background: rgba(245, 159, 0, .16); border: 1px solid var(--aviso); color: #ffc078; }
 .menu-error { background: rgba(229, 72, 77, .18); border: 1px solid var(--peligro); color: #ffa8a8; }
+.menu-cantidad {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  background: var(--panel-2); border: 2px solid var(--borde); border-radius: 12px; padding: 10px 14px;
+}
+.menu-cantidad-titulo { font-size: 18px; font-weight: 800; white-space: nowrap; }
+.menu-cantidad-opciones { display: flex; gap: 6px; }
+.menu-cantidad-opciones .btn-mult { min-width: 58px; min-height: 52px; font-size: 19px; }
+.menu-cantidad-ayuda { color: var(--suave); font-weight: 600; font-size: 15px; }
 .menu-progreso { display: flex; gap: 6px; flex-wrap: wrap; }
 .menu-paso {
   flex: 1 1 120px; background: var(--panel-2); border: 2px solid var(--borde); border-radius: 10px;
