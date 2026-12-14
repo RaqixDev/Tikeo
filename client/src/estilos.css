@@ -196,6 +196,8 @@ select.campo { appearance: auto; }
 .linea-nombre { font-size: 16px; font-weight: 500; }
 .linea-nombre small { display: block; color: var(--suave); font-size: 13px; font-weight: 400; }
 .linea-nota { color: #ffc078 !important; }
+.linea-cambio { color: #74c0fc !important; font-weight: 700; }
+.btn-cambio { background: rgba(59, 130, 246, .22); border-color: var(--primario); color: #a5d8ff; font-weight: 800; }
 .linea-importe { font-weight: 600; font-variant-numeric: tabular-nums; }
 .linea-estado { color: var(--ok); font-weight: 700; }
 .linea-pendiente .linea-estado { color: var(--aviso); font-size: 22px; line-height: 16px; }
@@ -456,6 +458,12 @@ select.campo { appearance: auto; }
 }
 .kds-nombre small { display: block; color: var(--suave); font-size: 14px; font-weight: 500; margin-top: 2px; }
 .kds-nombre .kds-nota { color: #ffc078; font-weight: 700; }
+.kds-nombre .kds-cambio {
+  color: #a5d8ff; font-weight: 800; background: rgba(59, 130, 246, .18);
+  border: 1px solid rgba(59, 130, 246, .55); border-radius: 6px;
+  padding: 2px 6px; margin-top: 4px; width: fit-content; max-width: 100%; font-size: 13.5px; line-height: 1.25;
+}
+.kds-linea:has(.kds-cambio) { background: rgba(59, 130, 246, .10); }
 .kds-nombre .kds-motivo { color: #ffa8a8; font-weight: 700; }
 .kds-estado {
   font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0;
@@ -650,6 +658,15 @@ select.campo { appearance: auto; }
 .menu-plato-precio.con-suplemento { color: #ffc078; font-size: 18px; font-weight: 800; }
 .menu-plato.agotado { opacity: .5; filter: grayscale(.8); cursor: not-allowed; }
 .menu-plato.agotado .menu-plato-nombre { text-decoration: line-through; }
+.menu-plato.actual { opacity: .65; cursor: not-allowed; border-style: dashed; }
+.cambio-resumen {
+  display: flex; flex-direction: column; gap: 4px;
+  background: rgba(59, 130, 246, .14); border: 1px solid var(--primario);
+  border-radius: 10px; padding: 12px 14px; line-height: 1.4;
+}
+.cambio-diferencia { display: block; color: var(--suave); font-size: 13px; font-weight: 700; margin-top: 2px; }
+.cambio-precio-libre { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+.cambio-precio-libre .campo { max-width: 160px; }
 .menu-plato-sin { border-style: dashed; }
 .menu-cuenta { color: #ffc078; font-weight: 800; white-space: nowrap; }
 .menu-elegidas { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -719,7 +736,8 @@ select.campo { appearance: auto; }
 .menu-eleccion.linea-anulado { opacity: .5; cursor: default; }
 .menu-eleccion.linea-anulado .menu-eleccion-nombre { text-decoration: line-through; }
 .menu-eleccion-base { cursor: default; border-bottom: 1px solid var(--panel-2); }
-.linea-acciones-menu { grid-template-columns: 1fr auto auto; align-items: center; }
+.linea-acciones-menu { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); align-items: center; }
+.linea-acciones-menu .menu-acciones-titulo { grid-column: 1 / -1; }
 .menu-acciones-titulo { font-weight: 700; padding: 0 4px; }
 .menu-acciones-titulo small { display: block; color: var(--suave); font-weight: 500; font-size: 12px; }
 .fila-sel-menu { border-color: rgba(245, 159, 0, .5); }
