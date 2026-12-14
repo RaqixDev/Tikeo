@@ -584,8 +584,24 @@ select.campo { appearance: auto; }
   background: var(--panel-2); border: 2px solid var(--borde); border-radius: 12px; padding: 10px 14px;
 }
 .menu-cantidad-titulo { font-size: 18px; font-weight: 800; white-space: nowrap; }
-.menu-cantidad-opciones { display: flex; gap: 6px; }
+.menu-cantidad-opciones { display: flex; gap: 6px; align-items: stretch; flex-wrap: wrap; }
 .menu-cantidad-opciones .btn-mult { min-width: 58px; min-height: 52px; font-size: 19px; }
+.menu-cantidad-contador {
+  display: flex; align-items: stretch; gap: 0; margin-left: 8px;
+  border: 2px solid var(--borde); border-radius: 12px; overflow: hidden; background: var(--panel);
+}
+.menu-cantidad-paso {
+  min-width: 58px; min-height: 52px; font-size: 30px; font-weight: 800; line-height: 1;
+  border: none; border-radius: 0; background: transparent; color: var(--texto); cursor: pointer;
+}
+.menu-cantidad-paso:active:not(:disabled) { background: rgba(245, 159, 0, .3); }
+.menu-cantidad-paso:disabled { opacity: .35; cursor: not-allowed; }
+.menu-cantidad-numero {
+  min-width: 64px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 28px; font-weight: 900; color: #ffc078;
+  border-left: 2px solid var(--borde); border-right: 2px solid var(--borde);
+  background: rgba(245, 159, 0, .14); padding: 0 8px;
+}
 .menu-cantidad-ayuda { color: var(--suave); font-weight: 600; font-size: 15px; }
 .menu-progreso { display: flex; gap: 6px; flex-wrap: wrap; }
 .menu-paso {
@@ -618,6 +634,9 @@ select.campo { appearance: auto; }
 .menu-plato-sin { border-style: dashed; }
 .menu-cuenta { color: #ffc078; font-weight: 800; white-space: nowrap; }
 .menu-elegidas { display: flex; gap: 8px; flex-wrap: wrap; }
+.menu-elegidas.muchas { gap: 6px; }
+.menu-elegidas.muchas .menu-elegida { min-height: 42px; padding: 4px 10px; font-size: 15px; gap: 6px; }
+.menu-elegidas.muchas .menu-elegida-quitar { min-width: 32px; min-height: 32px; }
 .menu-elegida {
   display: inline-flex; align-items: center; gap: 8px; min-height: 46px;
   background: var(--panel-2); border: 2px dashed var(--borde); border-radius: 10px;

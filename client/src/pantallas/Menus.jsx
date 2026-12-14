@@ -69,8 +69,8 @@ export function resumenElecciones(grupo) {
 
 // Asistente táctil por pasos: un paso por grupo del menú (bebida, 1º, 2º,
 // postre… según su configuración) y un resumen final. Con cantidad > 1
-// (selector ×2..×5 de la pantalla de pedido) compone varios menús a la
-// vez: en cada sección hay que teclear tantas elecciones como menús
+// compone varios menús a la vez (de 1 a 20, el máximo de la API): en cada
+// sección hay que teclear tantas elecciones como menús
 // (puede repetirse el mismo plato) antes de continuar; en las opcionales
 // se puede seguir con menos, contando «sin …» como elección. El orden en
 // que se teclea asigna cada elección a una persona en el resumen.
@@ -83,7 +83,7 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
   // Cantidad de menús a componer: viene del selector ×N de la pantalla de
   // pedido, pero también se puede cambiar aquí dentro sin salir, así el
   // asistente nunca depende de en qué orden se tecleó el ×N fuera.
-  const [cantidad, setCantidad] = useState(() => Math.min(5, Math.max(1, cantidadInicial || 1)));
+  const [cantidad, setCantidad] = useState(() => Math.min(20, Math.max(1, cantidadInicial || 1)));
   const [paso, setPaso] = useState(0); // 0..grupos.length-1 elecciones; grupos.length = resumen
   const [elecciones, setElecciones] = useState({}); // grupo_id -> [producto_id|null, ...] en orden tecleado
   const [notas, setNotas] = useState({}); // `${grupo_id}:${persona}` -> texto
@@ -132,7 +132,8 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
   // las elecciones ya tecleadas que quepan en la nueva cantidad (y sus
   // notas), descarta las que sobren al bajar y, si al subir falta alguna
   // sección obligatoria, salta a la primera incompleta.
-  const cambiarCantidad = (n) => {
+  const cambiarCantidad = (valor) => {
+    const n = Math.min(20, Math.max(1, valor));
     if (enviando || n === cantidad) return;
     setCantidad(n);
     setElecciones((e) => Object.fromEntries(
@@ -248,11 +249,26 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
               onClick={() => cambiarCantidad(n)}
             >×{n}</button>
           ))}
+          <div className="menu-cantidad-contador" aria-label="Más de cinco menús">
+            <button
+              className="btn menu-cantidad-paso"
+              aria-label="Un menú menos"
+              disabled={enviando || cantidad <= 1}
+              onClick={() => cambiarCantidad(cantidad - 1)}
+            >−</button>
+            <span className="menu-cantidad-numero" aria-live="polite" aria-label={`${cantidad} menús`}>{cantidad}</span>
+            <button
+              className="btn menu-cantidad-paso"
+              aria-label="Un menú más"
+              disabled={enviando || cantidad >= 20}
+              onClick={() => cambiarCantidad(cantidad + 1)}
+            >+</button>
+          </div>
         </div>
         <span className="menu-cantidad-ayuda">
           {cantidad > 1
             ? `En cada sección hay que teclear ${cantidad} elecciones`
-            : 'Toca ×2..×5 si son varias personas'}
+            : 'Toca ×2..×5 o sube con + hasta 20 si son muchas personas'}
         </span>
       </div>
 
@@ -296,7 +312,7 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
               : <span className="etiqueta suave">opcional · sin descuento si no lo quieres</span>}
           </h3>
           {cantidad > 1 && (
-            <div className="menu-elegidas" aria-label={`Elecciones de ${grupo.nombre}`}>
+            <div className={`menu-elegidas ${cantidad > 5 ? 'muchas' : ''}`} aria-label={`Elecciones de ${grupo.nombre}`}>
               {Array.from({ length: cantidad }, (_, i) => {
                 const pid = listaDe(grupo)[i];
                 const p = productoEn(grupo, i);

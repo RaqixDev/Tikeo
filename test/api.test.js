@@ -1641,6 +1641,47 @@ test('menú ×2: dos instancias atómicas, repetir plato, opcionales y dividir u
   await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test menú por dos' });
 });
 
+test('menú ×8: ocho instancias atómicas con total correcto', async () => {
+  const agua = await productoDemo('Agua 50cl');
+  const copa = await productoDemo('Copa Rioja');
+  const ensalada = await productoDemo('Ensalada mixta');
+  const paella = await productoDemo('Paella (ración)');
+  const entrecot = await productoDemo('Entrecot');
+  const flan = await productoDemo('Flan casero');
+  const menu = await crearMenuPrueba('Menú por ocho', [
+    { nombre: 'Bebida', tiempo: 0, obligatorio: false, productos: [{ producto_id: agua.id }, { producto_id: copa.id, suplemento: 150 }] },
+    { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }] },
+    { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: paella.id }, { producto_id: entrecot.id, suplemento: 400 }] },
+    { nombre: 'Postre', tiempo: 3, obligatorio: false, productos: [{ producto_id: flan.id }] },
+  ]);
+  const p = (await api('POST', '/pedidos', { nombre: 'Prueba menú por ocho' }, tokenCamarero)).datos;
+  // 8 personas: 3 copas (+1,50), 2 entrecots (+4,00), resto incluido.
+  const instancias = Array.from({ length: 8 }, (_, i) => ({
+    elecciones: [
+      eleccion(menu, 'Bebida', i < 3 ? copa.id : agua.id),
+      eleccion(menu, 'Primero', ensalada.id),
+      eleccion(menu, 'Segundo', i < 2 ? entrecot.id : paella.id),
+      eleccion(menu, 'Postre', flan.id),
+    ],
+  }));
+
+  // Agotado en una de las ocho: no se crea ninguna.
+  await api('PUT', `/productos/${entrecot.id}`, { disponible: 0 });
+  let r = await api('POST', `/pedidos/${p.id}/menus`, { menu_id: menu.id, instancias }, tokenCamarero);
+  assert.equal(r.estado, 409);
+  assert.equal((await api('GET', `/pedidos/${p.id}`)).datos.lineas.length, 0, 'atómico con 8: nada creado');
+  await api('PUT', `/productos/${entrecot.id}`, { disponible: 1 });
+
+  r = await api('POST', `/pedidos/${p.id}/menus`, { menu_id: menu.id, instancias }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  assert.equal(r.datos.total, 8 * 1450 + 3 * 150 + 2 * 400);
+  assert.equal(r.datos.menu_instancias.length, 8);
+  assert.equal(new Set(r.datos.menu_instancias).size, 8, 'ocho instancias distintas');
+  assert.equal(r.datos.lineas.filter((l) => l.menu_es_base).length, 8);
+  assert.equal(r.datos.lineas.filter((l) => l.nombre === 'Ensalada mixta').length, 8);
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test menú por ocho' });
+});
+
 test('menú: dividir y traspasar mueven la instancia entera', async () => {
   const ensalada = await productoDemo('Ensalada mixta');
   const paella = await productoDemo('Paella (ración)');
