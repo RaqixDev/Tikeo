@@ -1795,8 +1795,140 @@ test('migración v6 sobre una base v5', async () => {
         menu_instancia: null, menu_id: null, menu_nombre: null,
         menu_grupo_nombre: null, menu_es_base: 0, suplemento: 0,
       });
-      // Sin datos demo en una base existente: ningún menú se inyecta solo.
+      // Faltan los productos demo (solo hay un entrecot suelto): no se
+      // inventa ningún menú roto y la decisión queda registrada con el
+      // marcador, para no revisar la siembra en cada arranque.
       assert.equal(db.get('SELECT COUNT(*) AS n FROM menus').n, 0);
+      assert.equal(db.getConfig().menu_demo_sembrado, '1');
+    } finally {
+      db.close();
+    }
+  } finally {
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  }
+});
+
+test('menú demo: al actualizar una base existente con carta demo se siembra una sola vez', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRACIONES } = require('../server/db/schema');
+  const { abrirBaseDatos } = require('../server/db');
+  const { hashPin } = require('../server/util');
+
+  const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'tikeo-menu-demo-'));
+  const fichero = path.join(carpeta, 'tikeo.db');
+  const productosDemo = [
+    'Agua 50cl', 'Coca-Cola', 'Cerveza caña', 'Copa Rioja',
+    'Ensalada mixta', 'Croquetas caseras', 'Patatas bravas',
+    'Paella (ración)', 'Lubina a la plancha', 'Entrecot', 'Pasta carbonara',
+    'Flan casero', 'Helado', 'Tarta de queso',
+  ];
+  try {
+    // Base tal como quedaba antes de la 0.3a: migraciones 1-5, carta demo
+    // y ningún menú (la tabla ni existía).
+    const vieja = new DatabaseSync(fichero);
+    vieja.exec('CREATE TABLE migraciones (version INTEGER PRIMARY KEY, nombre TEXT, aplicada_en TEXT)');
+    for (const m of MIGRACIONES.filter((x) => x.version <= 5)) {
+      vieja.exec(m.sql);
+      vieja.prepare('INSERT INTO migraciones (version, nombre) VALUES (?, ?)').run(m.version, m.nombre);
+    }
+    vieja.prepare("INSERT INTO usuarios (nombre, pin_hash, rol) VALUES ('Administrador', ?, 'admin')")
+      .run(hashPin('1234'));
+    for (const nombre of productosDemo)
+      vieja.prepare('INSERT INTO productos (nombre, precio) VALUES (?, 1000)').run(nombre);
+    vieja.close();
+
+    // Primer arranque con el código nuevo: aparece el menú demo usable.
+    const srvMenu = await crearServidor({
+      ficheroDb: fichero, puerto: 0, host: '127.0.0.1', log: () => {},
+    });
+    try {
+      const baseLocal = `http://127.0.0.1:${srvMenu.puerto}/api`;
+      const llamar = async (metodo, ruta, cuerpo, token) => {
+        const r = await fetch(baseLocal + ruta, {
+          method: metodo,
+          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+        });
+        return { estado: r.status, datos: await r.json() };
+      };
+      const admin = (await llamar('POST', '/auth/login', { pin: '1234' })).datos.token;
+      const menus = (await llamar('GET', '/menus', null, admin)).datos;
+      assert.equal(menus.length, 1, 'se siembra un único menú demo');
+      const demo = menus[0];
+      assert.equal(demo.nombre, 'Menú del día');
+      assert.equal(demo.precio, 1450);
+      assert.equal(demo.dias, '1,2,3,4,5');
+      assert.equal(demo.hora_desde, '13:00');
+      assert.equal(demo.hora_hasta, '16:00');
+      assert.deepEqual(demo.grupos.map((g) => [g.nombre, g.tiempo, g.obligatorio]),
+        [['Bebida', 0, 0], ['Primero', 1, 1], ['Segundo', 2, 1], ['Postre', 3, 0]]);
+      assert.deepEqual(grupoDe(demo, 'Segundo').productos.map((p) => [p.nombre, p.suplemento]),
+        [['Paella (ración)', 0], ['Lubina a la plancha', 200], ['Entrecot', 400], ['Pasta carbonara', 0]]);
+
+      // Y se puede pedir de verdad (forzado como admin si es fuera de franja).
+      const p = (await llamar('POST', '/pedidos', { nombre: 'Prueba menú sembrado' }, admin)).datos;
+      const productoDeGrupo = (grupo, nombre) =>
+        grupoDe(demo, grupo).productos.find((x) => x.nombre === nombre).producto_id;
+      const r = await llamar('POST', `/pedidos/${p.id}/menus`, {
+        menu_id: demo.id,
+        forzar: true,
+        elecciones: [
+          eleccion(demo, 'Bebida', productoDeGrupo('Bebida', 'Agua 50cl')),
+          eleccion(demo, 'Primero', productoDeGrupo('Primero', 'Ensalada mixta')),
+          eleccion(demo, 'Segundo', productoDeGrupo('Segundo', 'Entrecot')),
+          eleccion(demo, 'Postre', productoDeGrupo('Postre', 'Flan casero')),
+        ],
+      }, admin);
+      assert.equal(r.estado, 200, JSON.stringify(r.datos));
+      assert.equal(r.datos.total, 1450 + 400, 'precio cerrado + suplemento del entrecot');
+    } finally {
+      await srvMenu.cerrar();
+    }
+
+    // Segundo arranque: no se duplica.
+    let db = abrirBaseDatos(fichero);
+    try {
+      assert.equal(db.get('SELECT COUNT(*) AS n FROM menus').n, 1);
+      assert.equal(db.getConfig().menu_demo_sembrado, '1');
+
+      // Si el encargado desactiva el demo, no resucita al rearrancar.
+      db.run("UPDATE menus SET activo = 0 WHERE nombre = 'Menú del día'");
+    } finally {
+      db.close();
+    }
+    db = abrirBaseDatos(fichero);
+    try {
+      const filas = db.all('SELECT nombre, activo FROM menus');
+      assert.deepEqual(filas.map((f) => [f.nombre, f.activo]), [['Menú del día', 0]]);
+
+      // Ni aunque borre todos los menús a propósito: manda el marcador.
+      db.run('DELETE FROM menus');
+    } finally {
+      db.close();
+    }
+    db = abrirBaseDatos(fichero);
+    try {
+      assert.equal(db.get('SELECT COUNT(*) AS n FROM menus').n, 0);
+    } finally {
+      db.close();
+    }
+
+    // Base con menú propio y sin marcador (creado en la 0.3a antes de esta
+    // corrección): no se le añade el demo encima.
+    db = abrirBaseDatos(fichero);
+    try {
+      db.run("DELETE FROM config WHERE clave = 'menu_demo_sembrado'");
+      db.run("INSERT INTO menus (nombre, precio, activo) VALUES ('Menú de la casa', 1200, 1)");
+    } finally {
+      db.close();
+    }
+    db = abrirBaseDatos(fichero);
+    try {
+      assert.deepEqual(db.all('SELECT nombre FROM menus').map((f) => f.nombre), ['Menú de la casa']);
+      assert.equal(db.getConfig().menu_demo_sembrado, '1');
     } finally {
       db.close();
     }
