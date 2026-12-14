@@ -471,6 +471,16 @@ select.campo { appearance: auto; }
 .kds-pie .btn { min-height: 44px; padding: 8px 10px; font-size: 16px; }
 .kds-pie .btn:only-child { grid-column: 1 / -1; }
 .kds-btn-listo { background: rgba(34, 165, 90, .2); border-color: var(--ok); color: #8ce99a; font-weight: 700; }
+.kds-btn-reabrir { background: rgba(245, 159, 0, .18); border-color: var(--aviso); color: #ffc078; font-weight: 800; }
+.kds-seccion-reabrir { background: rgba(245, 159, 0, .16); border-color: var(--aviso); color: #ffc078; }
+/* Vista Terminadas: atenuadas pero legibles, para consultar y reabrir. */
+.kds-tarjeta.terminada { border-color: var(--borde); filter: saturate(.55); }
+.kds-tarjeta.terminada .kds-cab { background: var(--panel); }
+.kds-tarjeta.terminada .kds-mesa { color: var(--suave); }
+.kds-tarjeta.terminada .kds-linea.estado-servido { opacity: .82; }
+.kds-tarjeta.terminada .kds-seccion-cab { background: var(--panel-2); }
+.kds-hora { background: rgba(34, 165, 90, .18); color: #8ce99a; }
+.kds-vistas .pestana { min-height: 48px; font-size: 16px; }
 
 /* Densidad compacta automática con más de 4 tarjetas: algo menor,
    pero siempre legible a distancia y sin colapsar nunca. */
