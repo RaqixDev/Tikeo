@@ -1,5 +1,72 @@
 const { hashPin } = require('../util');
 
+// Marcador en `config`: la siembra del menú demo ya se decidió una vez en
+// esta base de datos. Sin él, una base creada antes de la 0.3a (con la carta
+// demo pero sin tabla de menús) se quedaba sin menú al actualizar, porque la
+// semilla solo corre en bases nuevas. Con él, el menú demo no resucita si el
+// encargado lo desactiva o borra todos los menús a propósito.
+const CLAVE_MENU_DEMO_SEMBRADO = 'menu_demo_sembrado';
+
+// Menú del día de ejemplo (14,50 €, L-V 13:00-16:00) a partir de los
+// productos de la carta demo, buscados por nombre. Si falta algún plato se
+// omite ese plato; si un grupo quedara vacío (carta real, sin productos
+// demo) no se crea ningún menú roto. Devuelve el id creado o null.
+function crearMenuDemo(db) {
+  const buscarProducto = (fragmento) =>
+    db.get(
+      "SELECT id FROM productos WHERE activo = 1 AND lower(nombre) LIKE ? ORDER BY id LIMIT 1",
+      `%${fragmento.toLowerCase()}%`
+    )?.id;
+  const gruposMenu = [
+    ['Bebida', 0, 0, [['agua', 0], ['coca-cola', 0], ['cerveza caña', 0], ['copa rioja', 150]]],
+    ['Primero', 1, 1, [['ensalada', 0], ['croquetas', 0], ['patatas bravas', 0]]],
+    ['Segundo', 2, 1, [['paella', 0], ['lubina', 200], ['entrecot', 400], ['pasta', 0]]],
+    ['Postre', 3, 0, [['flan', 0], ['helado', 0], ['tarta', 100]]],
+  ].map(([nombre, tiempo, obligatorio, prods]) => ({
+    nombre, tiempo, obligatorio,
+    productos: prods
+      .map(([fragmento, suplemento]) => ({ producto_id: buscarProducto(fragmento), suplemento }))
+      .filter((p) => p.producto_id),
+  }));
+  if (!gruposMenu.every((g) => g.productos.length)) return null;
+  const menuId = db.run(
+    `INSERT INTO menus (nombre, precio, impuesto_pct, activo, dias, hora_desde, hora_hasta, orden)
+     VALUES ('Menú del día', 1450, 10, 1, '1,2,3,4,5', '13:00', '16:00', 0)`
+  ).id;
+  gruposMenu.forEach((g, i) => {
+    const grupoId = db.run(
+      'INSERT INTO menu_grupos (menu_id, nombre, tiempo, obligatorio, orden) VALUES (?,?,?,?,?)',
+      menuId, g.nombre, g.tiempo, g.obligatorio, i
+    ).id;
+    g.productos.forEach((p, j) =>
+      db.run(
+        'INSERT INTO menu_grupo_productos (grupo_id, producto_id, suplemento, orden) VALUES (?,?,?,?)',
+        grupoId, p.producto_id, p.suplemento, j
+      ));
+  });
+  return menuId;
+}
+
+// Decide una sola vez por base de datos si toca sembrar el menú demo:
+//  - Si ya hay menús (activos o desactivados), no se añade el demo: el
+//    encargado ya tiene los suyos o desactivó el demo a propósito.
+//  - Si no hay ninguno y existen los productos demo, se crea el menú demo.
+//    Es el caso de actualizar a 0.3a una base con la carta de demostración.
+//  - Si faltan los productos demo (carta real), no se inventa nada; la
+//    pantalla de pedido ya avisa de que se crea en Gestión → Menús.
+// En los tres casos queda el marcador, así que la decisión no se revisa en
+// cada arranque ni el demo reaparece meses después. Idempotente.
+function asegurarMenuDemo(db) {
+  return db.tx(() => {
+    if (db.get('SELECT valor FROM config WHERE clave = ?', CLAVE_MENU_DEMO_SEMBRADO)?.valor)
+      return null;
+    const hayMenus = db.get('SELECT COUNT(*) AS n FROM menus').n > 0;
+    const menuId = hayMenus ? null : crearMenuDemo(db);
+    db.setConfig(CLAVE_MENU_DEMO_SEMBRADO, '1');
+    return menuId;
+  });
+}
+
 // Datos mínimos para arrancar y, opcionalmente, una carta de ejemplo.
 function sembrarDatosIniciales(db, { datosDemo = true } = {}) {
   db.tx(() => {
@@ -33,6 +100,9 @@ function sembrarDatosIniciales(db, { datosDemo = true } = {}) {
 
     if (!datosDemo) {
       db.run("INSERT INTO zonas (nombre, orden) VALUES ('Salón', 1)");
+      // Sin carta demo no hay menú demo que sembrar, ni ahora ni al
+      // actualizar: queda registrado con el marcador.
+      asegurarMenuDemo(db);
       return;
     }
 
@@ -110,43 +180,9 @@ function sembrarDatosIniciales(db, { datosDemo = true } = {}) {
       });
     });
 
-    // Menú del día de ejemplo (L-V 13:00-16:00), solo si los productos de
-    // la carta demo existen por nombre; si falta alguno se omite ese plato
-    // y si un grupo quedara vacío no se crea el menú.
-    const buscarProducto = (fragmento) =>
-      db.get(
-        "SELECT id FROM productos WHERE activo = 1 AND lower(nombre) LIKE ? ORDER BY id LIMIT 1",
-        `%${fragmento.toLowerCase()}%`
-      )?.id;
-    const gruposMenu = [
-      ['Bebida', 0, 0, [['agua', 0], ['coca-cola', 0], ['cerveza caña', 0], ['copa rioja', 150]]],
-      ['Primero', 1, 1, [['ensalada', 0], ['croquetas', 0], ['patatas bravas', 0]]],
-      ['Segundo', 2, 1, [['paella', 0], ['lubina', 200], ['entrecot', 400], ['pasta', 0]]],
-      ['Postre', 3, 0, [['flan', 0], ['helado', 0], ['tarta', 100]]],
-    ].map(([nombre, tiempo, obligatorio, prods]) => ({
-      nombre, tiempo, obligatorio,
-      productos: prods
-        .map(([fragmento, suplemento]) => ({ producto_id: buscarProducto(fragmento), suplemento }))
-        .filter((p) => p.producto_id),
-    }));
-    if (gruposMenu.every((g) => g.productos.length)) {
-      const menuId = db.run(
-        `INSERT INTO menus (nombre, precio, impuesto_pct, activo, dias, hora_desde, hora_hasta, orden)
-         VALUES ('Menú del día', 1450, 10, 1, '1,2,3,4,5', '13:00', '16:00', 0)`
-      ).id;
-      gruposMenu.forEach((g, i) => {
-        const grupoId = db.run(
-          'INSERT INTO menu_grupos (menu_id, nombre, tiempo, obligatorio, orden) VALUES (?,?,?,?,?)',
-          menuId, g.nombre, g.tiempo, g.obligatorio, i
-        ).id;
-        g.productos.forEach((p, j) =>
-          db.run(
-            'INSERT INTO menu_grupo_productos (grupo_id, producto_id, suplemento, orden) VALUES (?,?,?,?)',
-            grupoId, p.producto_id, p.suplemento, j
-          ));
-      });
-    }
+    // Menú del día de ejemplo, igual que al actualizar una base existente.
+    asegurarMenuDemo(db);
   });
 }
 
-module.exports = { sembrarDatosIniciales };
+module.exports = { sembrarDatosIniciales, asegurarMenuDemo, CLAVE_MENU_DEMO_SEMBRADO };

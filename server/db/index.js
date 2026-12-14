@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { MIGRACIONES } = require('./schema');
-const { sembrarDatosIniciales } = require('./seed');
+const { sembrarDatosIniciales, asegurarMenuDemo } = require('./seed');
 
 // node:sqlite no acepta undefined ni booleanos como parámetros.
 function limpiar(params) {
@@ -109,6 +109,11 @@ function abrirBaseDatos(ficheroDb, { datosDemo = true } = {}) {
   db.migrar();
   const vacia = !db.get('SELECT 1 AS x FROM usuarios LIMIT 1');
   if (vacia) sembrarDatosIniciales(db, { datosDemo });
+  // Base ya existente (p. ej. creada antes de la 0.3a, sin menús): si tiene
+  // la carta demo, se siembra el menú del día de ejemplo una sola vez. Con
+  // menús propios, sin productos demo o con la decisión ya tomada
+  // (marcador), no se toca nada. Ver asegurarMenuDemo en seed.js.
+  else asegurarMenuDemo(db);
   return db;
 }
 
