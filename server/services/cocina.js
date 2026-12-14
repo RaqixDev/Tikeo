@@ -1,5 +1,6 @@
-// Pantalla de cocina (KDS): comandas ya enviadas agrupadas por mesa,
-// tiempo y estación (impresora destino), con su estado de preparación.
+// Pantalla de cocina (KDS): una sola tarjeta por mesa/pedido con todos
+// sus platos, agrupados dentro por tiempo (bebidas, 1º, 2º, postre).
+// El filtro por estación solo recorta las líneas visibles de cada tarjeta.
 // Convive con la comanda impresa en papel: enviar/marchar sigue imprimiendo
 // igual que antes y, además, la línea aparece aquí hasta que se sirve.
 const { err, entero, ahora, NOMBRES_TIEMPO, ETIQUETAS_TIEMPO } = require('../util');
@@ -27,9 +28,12 @@ class ServicioCocina {
     );
   }
 
-  // Tarjetas para la pantalla: una por pedido + tiempo + estación.
-  // Solo líneas ya enviadas y aún no servidas, más las anuladas recientes
-  // como aviso. Una tarjeta desaparece cuando todo está servido.
+  // Tarjetas para la pantalla: UNA por pedido/mesa, con todas sus líneas
+  // enviadas y aún no servidas (más las anuladas recientes como aviso).
+  // Con filtro de estación, la tarjeta sigue siendo una por mesa pero solo
+  // trae las líneas de esa estación. Dentro, las líneas van ordenadas por
+  // tiempo (bebidas, 1º, 2º, postre) y se agrupan en `secciones`.
+  // Una tarjeta desaparece cuando todo lo visible está servido.
   listar({ impresora_id } = {}) {
     const impresoraId = impresora_id !== undefined && impresora_id !== ''
       ? entero(impresora_id, 'impresora_id')
@@ -55,37 +59,30 @@ class ServicioCocina {
                AND p.cerrado_en >= datetime('now', 'localtime', '-${HORAS_AVISO_ANULACION} hours'))
          )
          ${impresoraId ? 'AND l.impresora_id = ?' : ''}
-       ORDER BY COALESCE(l.marchado_en, l.enviado_en), l.pedido_id, l.tiempo, l.id`,
+       ORDER BY l.pedido_id, l.tiempo, COALESCE(l.marchado_en, l.enviado_en), l.id`,
       ...(impresoraId ? [impresoraId] : [])
     );
 
     const tarjetas = new Map();
     for (const f of filas) {
-      const clave = `${f.pedido_id}|${f.tiempo}|${f.impresora_id ?? 0}`;
-      if (!tarjetas.has(clave)) {
-        tarjetas.set(clave, {
-          id: clave,
+      if (!tarjetas.has(f.pedido_id)) {
+        tarjetas.set(f.pedido_id, {
+          id: String(f.pedido_id),
           pedido_id: f.pedido_id,
           mesa_id: f.mesa_id,
           mesa_nombre: f.mesa_nombre,
           nombre: f.pedido_nombre,
           comensales: f.comensales,
           usuario_nombre: f.usuario_nombre,
-          tiempo: f.tiempo,
-          tiempo_nombre: NOMBRES_TIEMPO[f.tiempo],
-          tiempo_etiqueta: ETIQUETAS_TIEMPO[f.tiempo],
-          impresora_id: f.impresora_id,
-          impresora_nombre: f.impresora_nombre || 'Sin estación',
-          enviado_en: f.enviado_en,
-          marchado_en: f.marchado_en,
+          // Estación del filtro aplicado (null = todas): los botones de
+          // tarjeta actúan sobre lo visible en ese filtro.
+          impresora_id: impresoraId,
+          impresora_nombre: impresoraId ? (f.impresora_nombre || 'Sin estación') : null,
           pedido_anulado: f.pedido_estado === 'anulado',
           lineas: [],
         });
       }
-      const t = tarjetas.get(clave);
-      // La tarjeta nace con su primera línea enviada/marchada.
-      const marca = f.marchado_en || f.enviado_en;
-      if (marca && marca < (t.marchado_en || t.enviado_en)) { t.enviado_en = f.enviado_en; t.marchado_en = f.marchado_en; }
+      const t = tarjetas.get(f.pedido_id);
       const anulada = f.estado === 'anulado' || f.pedido_estado === 'anulado';
       t.lineas.push({
         id: f.id,
@@ -94,6 +91,10 @@ class ServicioCocina {
         modificadores: f.modificadores_json ? JSON.parse(f.modificadores_json) : [],
         notas: f.notas,
         tiempo: f.tiempo,
+        tiempo_nombre: NOMBRES_TIEMPO[f.tiempo],
+        tiempo_etiqueta: ETIQUETAS_TIEMPO[f.tiempo],
+        impresora_id: f.impresora_id,
+        impresora_nombre: f.impresora_nombre || 'Sin estación',
         estado: f.estado,
         estado_cocina: f.estado_cocina,
         anulada,
@@ -109,22 +110,43 @@ class ServicioCocina {
 
     const comandas = [...tarjetas.values()].map((t) => {
       const activas = t.lineas.filter((l) => !l.anulada);
-      const desde = t.marchado_en || t.enviado_en;
+      // Antigüedad: desde la primera línea activa enviada sin servir.
+      const referencia = activas.length ? activas : t.lineas;
+      const desde = referencia
+        .map((l) => l.marchado_en || l.enviado_en)
+        .filter(Boolean)
+        .sort()[0] || null;
+      const primera = referencia.find((l) => (l.marchado_en || l.enviado_en) === desde);
+      const secciones = [0, 1, 2, 3]
+        .map((tiempo) => ({
+          tiempo,
+          tiempo_nombre: NOMBRES_TIEMPO[tiempo],
+          tiempo_etiqueta: ETIQUETAS_TIEMPO[tiempo],
+          lineas: t.lineas.filter((l) => l.tiempo === tiempo),
+        }))
+        .filter((s) => s.lineas.length);
       return {
         ...t,
+        secciones,
+        enviado_en: primera ? primera.enviado_en : null,
+        marchado_en: primera ? primera.marchado_en : null,
         // Estado de la tarjeta: el más atrasado de sus líneas activas.
         estado_cocina: activas.length
           ? ESTADOS_COCINA[Math.min(...activas.map((l) => ESTADOS_COCINA.indexOf(l.estado_cocina)))]
           : 'anulado',
         anulada: activas.length === 0,
+        progreso: {
+          listas: activas.filter((l) => l.estado_cocina === 'listo' || l.estado_cocina === 'servido').length,
+          total: activas.length,
+        },
         minutos: desde
           ? Math.max(0, Math.floor((Date.now() - new Date(desde.replace(' ', 'T')).getTime()) / 60000))
           : 0,
       };
     });
     comandas.sort((a, b) =>
-      String(a.marchado_en || a.enviado_en).localeCompare(String(b.marchado_en || b.enviado_en)) ||
-      a.pedido_id - b.pedido_id || a.tiempo - b.tiempo);
+      String(a.marchado_en || a.enviado_en || '').localeCompare(String(b.marchado_en || b.enviado_en || '')) ||
+      a.pedido_id - b.pedido_id);
 
     return {
       generado_en: this.db.get("SELECT datetime('now','localtime') AS t").t,
@@ -201,27 +223,45 @@ class ServicioCocina {
     };
   }
 
-  // Marca de golpe toda una tarjeta (pedido + tiempo + estación) como
-  // lista o servida. Aquí sí se permite saltar pasos: es el botón rápido.
+  // Marca de golpe como lista o servida la mesa completa, o solo una
+  // sección: `tiempo` e `impresora_id` son opcionales y acotan qué líneas
+  // se marcan (botón por tiempo dentro de la tarjeta, o filtro de estación
+  // activo). Compatibilidad: la llamada antigua { pedido_id, tiempo,
+  // impresora_id } sigue marcando esa sección en esa estación, y con
+  // impresora_id: null explícito sigue siendo «sin estación»; omitir
+  // impresora_id marca en todas las estaciones. Aquí sí se permite saltar
+  // pasos: es el botón rápido.
   cambiarEstadoTarjeta(datos, ctx) {
     const destino = validarEstadoCocina(datos?.estado_cocina);
     if (destino !== 'listo' && destino !== 'servido')
       throw err.peticion('Una tarjeta solo se puede marcar como lista o servida');
     const pedidoId = entero(datos.pedido_id, 'pedido_id');
-    const tiempo = entero(datos.tiempo, 'tiempo');
-    if (tiempo < 0 || tiempo > 3) throw err.peticion('El tiempo debe ser 0, 1, 2 o 3');
-    const impresoraId = datos.impresora_id === undefined || datos.impresora_id === null
-      ? null
-      : entero(datos.impresora_id, 'impresora_id');
+    const tieneTiempo = datos.tiempo !== undefined && datos.tiempo !== null;
+    const tiempo = tieneTiempo ? entero(datos.tiempo, 'tiempo') : null;
+    if (tieneTiempo && (tiempo < 0 || tiempo > 3))
+      throw err.peticion('El tiempo debe ser 0, 1, 2 o 3');
+    const tieneImpresora = Object.prototype.hasOwnProperty.call(datos, 'impresora_id')
+      && datos.impresora_id !== undefined;
+    const impresoraId = tieneImpresora && datos.impresora_id !== null
+      ? entero(datos.impresora_id, 'impresora_id')
+      : null;
+
+    const condiciones = [];
+    const params = [pedidoId];
+    if (tieneTiempo) { condiciones.push('l.tiempo = ?'); params.push(tiempo); }
+    if (tieneImpresora) {
+      if (impresoraId) { condiciones.push('l.impresora_id = ?'); params.push(impresoraId); }
+      else condiciones.push('l.impresora_id IS NULL');
+    }
 
     const actualizadas = this.db.tx(() => {
       const lineas = this.db.all(
         `SELECT l.*, p.estado AS pedido_estado, p.rectifica_pedido_id
          FROM lineas_pedido l JOIN pedidos p ON p.id = l.pedido_id
-         WHERE l.pedido_id = ? AND l.tiempo = ? AND l.estado = 'enviado'
+         WHERE l.pedido_id = ? AND l.estado = 'enviado'
            AND p.estado IN ('abierto', 'cobrado') AND p.rectifica_pedido_id IS NULL
-           AND ${impresoraId ? 'l.impresora_id = ?' : 'l.impresora_id IS NULL'}`,
-        ...(impresoraId ? [pedidoId, tiempo, impresoraId] : [pedidoId, tiempo])
+           ${condiciones.length ? `AND ${condiciones.join(' AND ')}` : ''}`,
+        ...params
       );
       if (!lineas.length) throw err.noEncontrado('No hay líneas de esa tarjeta en cocina');
       let n = 0;
@@ -234,7 +274,7 @@ class ServicioCocina {
       return n;
     });
     this.notificar(pedidoId, { tiempo, impresora_id: impresoraId, estado_cocina: destino });
-    return { actualizadas, estado_cocina: destino };
+    return { actualizadas, estado_cocina: destino, pedido_id: pedidoId, tiempo, impresora_id: impresoraId };
   }
 }
 
