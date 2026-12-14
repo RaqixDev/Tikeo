@@ -117,6 +117,8 @@ POST  /api/pedidos/:id/menus      { menu_id, elecciones: [{ grupo_id, producto_i
                                    o { menu_id, instancias: [{ elecciones: [...] }, ...], forzar? }
                                    añade uno o varios menús del día enteros (ver «Menús del día»)
 PATCH /api/pedidos/:id/lineas/:l  { cantidad?, notas?, precio?, tiempo? }   (solo líneas pendientes)
+GET  /api/pedidos/:id/lineas/:l/cambio  sustitutos para cambiar un plato ya enviado
+POST /api/pedidos/:id/lineas/:l/cambio  { producto_id, confirmar_listo? }  cambia una unidad ya enviada
 DELETE /api/pedidos/:id/lineas/:l?motivo=...   pendiente → se borra; enviada → se anula (encargado)
 POST  /api/pedidos/:id/enviar     marca lo pendiente como enviado e imprime las comandas
                                    { tiempos: [0, 1] } envía solo esos tiempos; { tiempo: 2 } solo ese
@@ -139,7 +141,8 @@ El pedido completo:
   "lineas": [{ "id", "producto_id", "nombre", "cantidad", "precio_unitario", "impuesto_pct",
                "modificadores": [{ "id", "nombre", "precio" }], "notas",
                "tiempo": 0, "estado": "pendiente|enviado|anulado", "usuario_nombre",
-               "menu_instancia", "menu_id", "menu_nombre", "menu_grupo_nombre", "menu_es_base", "suplemento",
+               "menu_instancia", "menu_id", "menu_nombre", "menu_grupo_nombre", "menu_grupo_id", "menu_es_base", "suplemento",
+               "cambio_de_producto_id", "cambio_de_nombre", "cambio_en", "cambio_estado_anterior",
                "creado_en", "enviado_en", "marchado_en", "estado_cocina", "preparando_en", "listo_en", "servido_en" }],
   "pagos": [{ "metodo_nombre", "metodo_tipo", "importe", "entregado", "cambio" }] }
 ```
@@ -263,6 +266,66 @@ Reglas de la instancia:
   cerrado y en `por_producto` como el menú; cada elección suma unidades en su familia y en
   `por_producto`, pero solo su suplemento.
 
+### Cambiar un plato ya enviado a cocina
+
+Un cliente cambia su postre antes de que se lo sirvan: la línea ya enviada
+se puede cambiar por otro plato **sin anular y volver a pedir**. Se cambia
+**una unidad**: si la línea trae cantidad 4, o en cocina se ve agrupada
+con otras iguales de otros menús, las demás no se tocan.
+
+```http
+GET  /api/pedidos/:id/lineas/:l/cambio   → sustitutos ofrecidos y si se puede
+POST /api/pedidos/:id/lineas/:l/cambio   { producto_id, modificadores?, precio?,
+                                           notas?, confirmar_listo?, version? }
+                                         → { pedido, cambio, comandas }
+```
+
+`GET .../cambio` devuelve `{ linea, tipo: "menu"|"carta", grupo, familia,
+estado_cocina, requiere_encargado, requiere_confirmacion, puede_cambiar,
+motivo, opciones }`. Cada opción trae `producto_id`, `nombre`,
+`nombre_corto`, `precio`, `suplemento`, `precio_unitario_nuevo`,
+`diferencia_unitaria`, `diferencia` (para la unidad que se cambia, en
+céntimos), `disponible`, `activo`, `precio_libre`, `grupos_modificadores`
+y `actual` en el plato que ya está puesto.
+
+- **Elección de menú**: solo sustitutos del **mismo grupo** del menú
+  (postre por postre). Manda el suplemento del plato nuevo: la cuenta se
+  recalcula con la diferencia de suplemento y el **precio cerrado no se
+  toca**. Producto de otro grupo → **400**.
+- **Plato de carta**: solo sustitutos de la **misma familia**, al precio
+  actual de carta (con sus modificadores, obligatorios incluidos, y
+  `precio` si es de precio libre). Otra familia → **400**.
+- **Por estado de cocina**: `pendiente` y `en_preparacion` puede cambiarlos
+  el camarero. `listo` exige **encargado** (**403** si no) y
+  `confirmar_listo: true` (**409** sin confirmar, porque cocina ya lo
+  hizo). `servido`, anulado o aún sin enviar → **409**. La línea base de
+  un menú no se cambia: se cambia una de sus elecciones.
+- **Agotado (86)** o desactivado → **409** nombrando el plato. Todo se
+  valida y se escribe en **una transacción**: si el sustituto se agotó o
+  el estado cambió entre medias (o la `version` del pedido no coincide),
+  error claro y la cuenta queda como estaba.
+- La unidad cambiada entra en cocina como **pendiente** en su sección, con
+  copia (snapshot) de nombre, precio/suplemento e IVA del plato nuevo; la
+  nota de la línea se conserva salvo que se mande `notas`. En la tarjeta
+  KDS lleva el aviso `cambio: { de_nombre, de_producto_id, en,
+  estado_anterior }` («Cambio: era Flan casero» bajo el plato nuevo) durante **2 horas**, sin
+  agruparse con los iguales mientras dure el aviso.
+- Se imprime una **comanda CAMBIO** por la cola de impresión a la estación
+  del plato nuevo (y también a la antigua si el sustituto va a otra
+  estación), con mesa, tiempo, plato que sale y plato que entra; si el
+  anterior ya estaba listo, el papel lo avisa. Impresora `ninguna` o sin
+  impresora: no se encola nada y `comandas` lo refleja con
+  `sin_impresora: true` o vacío.
+- Queda en **auditoría** con acción `cambio_plato`: quién, mesa, plato
+  anterior y nuevo, estado en que estaba, diferencia de importe y totales
+  antes/después. Se emiten los eventos `pedido`, `cocina` (con
+  `cambio: true`) y `comanda`.
+
+La respuesta `cambio` trae `{ linea_id, linea_original_id, pedido_id,
+mesa_nombre, cantidad, tiempo, es_menu, grupo_nombre, familia_nombre,
+estado_anterior, anterior, nuevo, diferencia_importe, total_antes,
+total_despues, usuario_nombre, cambio_en }`.
+
 ### Cocina (KDS)
 
 Pantalla de cocina/barra: convive con la comanda impresa, no la sustituye.
@@ -286,7 +349,7 @@ impresora_id, impresora_nombre, enviado_en, marchado_en, minutos, estado_cocina,
 terminada, terminado_en, pendientes_envio, progreso: { listas, total }, lineas: [{ id, nombre, cantidad, modificadores, notas, tiempo,
 tiempo_nombre, tiempo_etiqueta, impresora_id, impresora_nombre, estado, estado_cocina,
 menu_instancia, menu_id, menu_nombre, menu_grupo_nombre,
-anulada, anulado_motivo, enviado_en, marchado_en, preparando_en, listo_en, servido_en }],
+anulada, anulado_motivo, cambio, cambio_de_nombre, cambio_en, enviado_en, marchado_en, preparando_en, listo_en, servido_en }],
 secciones: [{ tiempo, tiempo_nombre, tiempo_etiqueta, lineas, grupos }] }`. Las líneas van ordenadas
 por tiempo (bebidas, 1º, 2º, postre) y `secciones` las agrupa bajo su encabezado, solo con
 los tiempos que tengan líneas. Dentro de cada sección, `grupos` es lo que se pinta en la
@@ -463,8 +526,8 @@ Cada mensaje tiene la forma `{ "tipo": "...", "datos": {...}, "ts": 176538960000
 | `pedido` | `{ id, mesa_id, estado, version }` | Si tienes ese pedido abierto y la `version` es distinta, recargarlo. Si `estado` no es `abierto`, cerrarlo |
 | `catalogo` | `{ tabla, id }` | Sincronizar el catálogo |
 | `caja` | `{ turno_id }` | Recargar el estado de la caja |
-| `comanda` | `{ pedido_id, mesa_id, tiempos, marcha }` | Se ha enviado/marchado una comanda a cocina |
-| `cocina` | `{ pedido_id, linea_id?, estado_cocina?, anulada? }` | Recargar `GET /api/cocina` (KDS) |
+| `comanda` | `{ pedido_id, mesa_id, tiempos, marcha, cambio? }` | Se ha enviado/marchado una comanda a cocina (o un cambio de plato) |
+| `cocina` | `{ pedido_id, linea_id?, estado_cocina?, anulada?, cambio? }` | Recargar `GET /api/cocina` (KDS) |
 | `impresion` | `{ accion, trabajo }` | Actualizar el aviso y el panel de la cola de impresión |
 | `config`, `usuarios` | | Recargar si hace falta |
 | `aviso` | `{ mensaje }` | Mostrarlo (p. ej. una impresora no responde) |
