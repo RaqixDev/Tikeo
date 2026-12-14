@@ -238,7 +238,8 @@ Por dentro, el menú pedido es una **instancia inseparable de líneas** (todas c
 - **Una línea por elección**: producto real, `precio_unitario` = suplemento (también en
   `suplemento`), IVA del plato, `menu_grupo_nombre`, tiempo del grupo e impresora del
   producto/familia. Se envía y se marcha como cualquier línea; en la comanda impresa sale
-  marcada «(Menú)» y en el KDS trae `menu_nombre`/`menu_instancia`/`menu_grupo_nombre`.
+  marcada «(Menú)»; en el KDS la elección se pinta como un plato más, sin etiqueta de
+  menú, y se agrupa con los iguales de su sección.
 
 Así el total es precio cerrado + suplementos al céntimo, el desglose de IVA pone la base al
 IVA del menú y cada suplemento al IVA de su plato, y cambiar mañana el menú o la carta no
@@ -272,6 +273,7 @@ GET  /api/cocina                          → { generado_en, vista, estaciones, 
 GET  /api/cocina?impresora_id=3           → una tarjeta por mesa, solo líneas de esa estación
 GET  /api/cocina?vista=terminadas         → mesas terminadas de las últimas 12 horas
 POST /api/cocina/lineas/:id/estado        { estado_cocina: "en_preparacion" }
+POST /api/cocina/lineas/estado            { linea_ids: [12, 13], estado_cocina: "listo" }
 POST /api/cocina/tarjeta/estado           { pedido_id, estado_cocina: "listo" | "servido" }
 POST /api/cocina/tarjeta/estado           { pedido_id, tiempo?, impresora_id?, estado_cocina, reabrir? }
 ```
@@ -285,9 +287,16 @@ terminada, terminado_en, pendientes_envio, progreso: { listas, total }, lineas: 
 tiempo_nombre, tiempo_etiqueta, impresora_id, impresora_nombre, estado, estado_cocina,
 menu_instancia, menu_id, menu_nombre, menu_grupo_nombre,
 anulada, anulado_motivo, enviado_en, marchado_en, preparando_en, listo_en, servido_en }],
-secciones: [{ tiempo, tiempo_nombre, tiempo_etiqueta, lineas }] }`. Las líneas van ordenadas
+secciones: [{ tiempo, tiempo_nombre, tiempo_etiqueta, lineas, grupos }] }`. Las líneas van ordenadas
 por tiempo (bebidas, 1º, 2º, postre) y `secciones` las agrupa bajo su encabezado, solo con
-los tiempos que tengan líneas. `impresora_id`/`impresora_nombre` de la tarjeta reflejan el
+los tiempos que tengan líneas. Dentro de cada sección, `grupos` es lo que se pinta en la
+tarjeta: las líneas iguales (mismo plato, modificadores, nota y estación) y en el mismo
+estado se agrupan en una sola con la cantidad sumada («2× Croquetas caseras», aunque vengan
+de dos menús), con `linea_ids` y `lineas_agrupadas`; si el estado difiere no se mezclan y
+las anuladas nunca se mezclan con las activas. Es solo visual/operativo: `lineas` sigue
+trayendo las líneas reales y `progreso` cuenta platos reales sumando cantidades, no grupos
+ni líneas (2 croquetas + 2 patatas + 4 lubinas son 8 aunque se pinten 3 filas). En la tarjeta no
+se marca qué platos vienen de un menú. `impresora_id`/`impresora_nombre` de la tarjeta reflejan el
 filtro aplicado (`null` en «Todas»). `estaciones` son las impresoras de comandas activas
 (las que no son de tickets), para el selector de pantalla.
 
@@ -304,7 +313,12 @@ Una vista desconocida responde **400**. El estado de preparación avanza
 `pendiente` → `en_preparacion` → `listo` → `servido`, con sus marcas de tiempo; por línea se
 puede retroceder un paso si cocina se equivoca, pero saltar pasos responde **409** (para eso
 están los botones de tarjeta/sección, que marcan listo o servido de golpe) y un estado
-desconocido **400**. `POST /api/cocina/tarjeta/estado` sin `tiempo` ni `impresora_id` marca
+desconocido **400**. `POST /api/cocina/lineas/estado` con `{ linea_ids, estado_cocina }`
+avanza o retrocede un paso varias líneas a la vez de forma **atómica** (el toque sobre un
+grupo «2× …» de la tarjeta): si una sola línea no puede moverse responde 409 y no se mueve
+ninguna; `linea_ids` debe traer de 1 a 100 ids. Responde
+`{ actualizadas, estado_cocina, lineas }`, con auditoría por línea y evento `cocina` por
+pedido afectado. `POST /api/cocina/tarjeta/estado` sin `tiempo` ni `impresora_id` marca
 la mesa completa; con `tiempo` marca solo esa sección, y con `impresora_id` solo las líneas
 de esa estación (lo visible en el filtro). Compatibilidad: la llamada antigua
 `{ pedido_id, tiempo, impresora_id }` sigue marcando esa sección en esa estación, y
