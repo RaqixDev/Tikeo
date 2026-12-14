@@ -372,7 +372,7 @@ test('migración v3 sobre una base v2', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
       assert.equal(db.get('SELECT tiempo_defecto FROM familias WHERE id = 1').tiempo_defecto, 1);
       const linea = db.get('SELECT tiempo, marchado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 1);
@@ -851,7 +851,7 @@ test('migración v4 sobre una base v3', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
       const linea = db.get('SELECT tiempo, estado_cocina, preparando_en, listo_en, servido_en, anulado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 2);
       assert.equal(linea.estado_cocina, 'pendiente');
@@ -1085,7 +1085,7 @@ test('migración v5 sobre una base v4', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
       const columnas = db.all('PRAGMA table_info(trabajos_impresion)').map((c) => c.name);
       for (const col of ['impresora_id', 'impresora_nombre', 'tipo_impresora', 'direccion', 'ancho_caracteres',
         'tipo', 'pedido_id', 'texto', 'estado', 'intentos', 'ultimo_error', 'creado_en',
@@ -1143,7 +1143,7 @@ test('copias: listar con resumen, permisos y copia manual auditada', async () =>
     assert.equal(creada.estado, 200);
     assert.match(creada.datos.nombre, /^tikeo-.*\.db$/);
     assert.equal(creada.datos.resumen.negocio, 'Mi Restaurante');
-    assert.equal(creada.datos.resumen.version_esquema, 6);
+    assert.equal(creada.datos.resumen.version_esquema, 7);
     assert.ok(creada.datos.resumen.productos > 20);
     assert.ok(creada.datos.resumen.mesas > 0);
 
@@ -1248,8 +1248,8 @@ test('estado del sistema, logs sin secretos y diagnóstico', async () => {
     assert.equal(estado.estado, 200);
     assert.equal(estado.datos.version_api, 1);
     assert.ok(estado.datos.version_app);
-    assert.equal(estado.datos.version_esquema, 6);
-    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5, 6]);
+    assert.equal(estado.datos.version_esquema, 7);
+    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5, 6, 7]);
     assert.ok(estado.datos.tamano_db_bytes > 0);
     assert.ok(estado.datos.ultimo_backup.nombre.endsWith('.db'));
     assert.ok(estado.datos.ultimo_backup.antiguedad_horas < 1);
@@ -2027,7 +2027,7 @@ test('migración v6 sobre una base v5', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
       const tablas = db.all("SELECT name FROM sqlite_master WHERE type = 'table'").map((t) => t.name);
       for (const tabla of ['menus', 'menu_grupos', 'menu_grupo_productos'])
         assert.ok(tablas.includes(tabla), `falta la tabla ${tabla}`);
@@ -2182,5 +2182,229 @@ test('menú demo: al actualizar una base existente con carta demo se siembra una
     }
   } finally {
     fs.rmSync(carpeta, { recursive: true, force: true });
+  }
+});
+
+// ---------- Cambiar un plato ya enviado a cocina ----------
+
+test('cambio de plato: postre de menú entre 4 iguales, suplemento, KDS y auditoría', async () => {
+  const encargado = await entrarEncargado();
+  const ensalada = await productoDemo('Ensalada mixta');
+  const flan = await productoDemo('Flan casero');
+  const helado = await productoDemo('Helado');
+  const tarta = await productoDemo('Tarta de queso');
+  const menu = await crearMenuPrueba('Menú cambio postre', [
+    { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }] },
+    {
+      nombre: 'Postre', tiempo: 3, obligatorio: false,
+      productos: [{ producto_id: flan.id }, { producto_id: helado.id }, { producto_id: tarta.id, suplemento: 100 }],
+    },
+  ]);
+  const mesa = (await api('GET', '/sala')).datos.zonas[0].mesas.find((m) => !m.pedido_id);
+  const p = (await api('POST', '/pedidos', { mesa_id: mesa.id, comensales: 4 }, tokenCamarero)).datos;
+  let r = await api('POST', `/pedidos/${p.id}/menus`, {
+    menu_id: menu.id,
+    instancias: Array.from({ length: 4 }, () => ({
+      elecciones: [eleccion(menu, 'Primero', ensalada.id), eleccion(menu, 'Postre', flan.id)],
+    })),
+  }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  assert.equal(r.datos.total, 4 * 1450);
+  r = await api('POST', `/pedidos/${p.id}/enviar`, {}, tokenCamarero);
+  assert.equal(r.datos.enviadas, 8);
+  const postres = () => r.datos.pedido.lineas.filter((l) => l.menu_grupo_nombre === 'Postre');
+  assert.equal(postres().length, 4);
+  assert.ok(postres().every((l) => l.estado === 'enviado' && l.estado_cocina === 'pendiente'));
+
+  // Opciones: solo platos del grupo Postre, con la diferencia ya calculada.
+  const unFlan = postres()[0];
+  const opciones = (await api('GET', `/pedidos/${p.id}/lineas/${unFlan.id}/cambio`, null, tokenCamarero)).datos;
+  assert.equal(opciones.tipo, 'menu');
+  assert.equal(opciones.grupo.nombre, 'Postre');
+  assert.equal(opciones.puede_cambiar, true);
+  assert.deepEqual(opciones.opciones.map((o) => o.nombre), ['Flan casero', 'Helado', 'Tarta de queso']);
+  assert.equal(opciones.opciones.find((o) => o.nombre === 'Tarta de queso').diferencia, 100);
+  assert.equal(opciones.opciones.find((o) => o.nombre === 'Flan casero').actual, true);
+
+  // Un camarero cambia UN flan por tarta: suplemento +1,00 €, precio
+  // cerrado intacto, los otros 3 flanes no se tocan.
+  r = await api('POST', `/pedidos/${p.id}/lineas/${unFlan.id}/cambio`,
+    { producto_id: tarta.id }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  assert.equal(r.datos.cambio.diferencia_importe, 100);
+  assert.equal(r.datos.cambio.anterior.nombre, 'Flan casero');
+  assert.equal(r.datos.cambio.nuevo.nombre, 'Tarta de queso');
+  assert.equal(r.datos.pedido.total, 4 * 1450 + 100);
+  const lineasPostre = r.datos.pedido.lineas.filter((l) => l.menu_grupo_nombre === 'Postre');
+  assert.equal(lineasPostre.filter((l) => l.nombre === 'Flan casero').length, 3);
+  const tartaLinea = lineasPostre.find((l) => l.nombre === 'Tarta de queso');
+  assert.equal(tartaLinea.precio_unitario, 100);
+  assert.equal(tartaLinea.suplemento, 100);
+  assert.equal(tartaLinea.estado_cocina, 'pendiente');
+  assert.equal(tartaLinea.cambio_de_nombre, 'Flan casero');
+  assert.ok(tartaLinea.menu_grupo_id);
+  // La impresora de cocina demo es «ninguna»: no se encola, pero el texto
+  // de la comanda de cambio viene en la respuesta.
+  assert.equal(r.datos.comandas.length, 1);
+  assert.equal(r.datos.comandas[0].sin_impresora, true);
+  assert.match(r.datos.comandas[0].texto, /\*\*\* CAMBIO \*\*\*/);
+  assert.match(r.datos.comandas[0].texto, /SALE:\s+1 x Flan casero/);
+  assert.match(r.datos.comandas[0].texto, /ENTRA: 1 x Tarta de queso \(Menú\)/);
+
+  // KDS: 3 flanes agrupados + la tarta suelta con aviso de cambio.
+  const tarjeta = (await api('GET', '/cocina', null, tokenCamarero)).datos.comandas
+    .find((t) => t.pedido_id === p.id);
+  const seccionPostre = tarjeta.secciones.find((s) => s.tiempo === 3);
+  assert.deepEqual(
+    seccionPostre.grupos.map((g) => [g.cantidad, g.nombre]),
+    [[1, 'Tarta de queso'], [3, 'Flan casero']],
+  );
+  assert.equal(seccionPostre.grupos[0].cambio.de_nombre, 'Flan casero');
+  assert.deepEqual(tarjeta.progreso, { listas: 0, total: 8 });
+
+  // Auditoría completa del cambio.
+  const audit = srv.db.get(
+    "SELECT * FROM auditoria WHERE accion = 'cambio_plato' ORDER BY id DESC LIMIT 1"
+  );
+  const detalle = JSON.parse(audit.detalle);
+  assert.equal(detalle.mesa, `Mesa ${mesa.nombre}`);
+  assert.equal(detalle.anterior.nombre, 'Flan casero');
+  assert.equal(detalle.nuevo.nombre, 'Tarta de queso');
+  assert.equal(detalle.estado_cocina_anterior, 'pendiente');
+  assert.equal(detalle.diferencia_importe, 100);
+  assert.ok(audit.usuario_id);
+
+  // Sustituto agotado: 409 y la cuenta queda como estaba.
+  await api('PUT', `/productos/${helado.id}`, { disponible: 0 });
+  const agotado = await api('POST', `/pedidos/${p.id}/lineas/${tartaLinea.id}/cambio`,
+    { producto_id: helado.id }, tokenCamarero);
+  assert.equal(agotado.estado, 409);
+  assert.match(agotado.datos.error, /agotado/i);
+  await api('PUT', `/productos/${helado.id}`, { disponible: 1 });
+  assert.equal((await api('GET', `/pedidos/${p.id}`)).datos.total, 4 * 1450 + 100);
+
+  // Listo: camarero no, encargado sin confirmar tampoco, con confirmación sí.
+  await api('POST', `/cocina/lineas/${tartaLinea.id}/estado`, { estado_cocina: 'en_preparacion' }, tokenCamarero);
+  await api('POST', `/cocina/lineas/${tartaLinea.id}/estado`, { estado_cocina: 'listo' }, tokenCamarero);
+  assert.equal((await api('POST', `/pedidos/${p.id}/lineas/${tartaLinea.id}/cambio`,
+    { producto_id: flan.id }, tokenCamarero)).estado, 403);
+  assert.equal((await api('POST', `/pedidos/${p.id}/lineas/${tartaLinea.id}/cambio`,
+    { producto_id: flan.id }, encargado)).estado, 409);
+  r = await api('POST', `/pedidos/${p.id}/lineas/${tartaLinea.id}/cambio`,
+    { producto_id: flan.id, confirmar_listo: true }, encargado);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  assert.equal(r.datos.cambio.estado_anterior, 'listo');
+  assert.equal(r.datos.cambio.diferencia_importe, -100);
+  assert.equal(r.datos.pedido.total, 4 * 1450);
+  assert.match(r.datos.comandas[0].texto, /ya estaba LISTO/);
+  const flanDeVuelta = r.datos.pedido.lineas.find((l) => l.id === tartaLinea.id);
+  assert.equal(flanDeVuelta.nombre, 'Flan casero');
+  assert.equal(flanDeVuelta.estado_cocina, 'pendiente');
+
+  // Servido: ya no se cambia ni siendo encargado.
+  for (const estado of ['en_preparacion', 'listo', 'servido'])
+    await api('POST', `/cocina/lineas/${tartaLinea.id}/estado`, { estado_cocina: estado }, tokenCamarero);
+  const servido = await api('POST', `/pedidos/${p.id}/lineas/${tartaLinea.id}/cambio`,
+    { producto_id: tarta.id, confirmar_listo: true }, encargado);
+  assert.equal(servido.estado, 409);
+  assert.match(servido.datos.error, /servido/i);
+
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test cambio menú' });
+});
+
+test('cambio de plato: carta normal, una unidad de varias y precio recalculado', async () => {
+  const flan = await productoDemo('Flan casero');
+  const tarta = await productoDemo('Tarta de queso');
+  const coulant = await productoDemo('Coulant');
+  const helado = await productoDemo('Helado');
+  const ensalada = await productoDemo('Ensalada mixta');
+  const p = (await api('POST', '/pedidos', { nombre: 'Prueba cambio carta' }, tokenCamarero)).datos;
+  let r = await api('POST', `/pedidos/${p.id}/lineas`,
+    { lineas: [{ producto_id: flan.id, cantidad: 4, tiempo: 3 }] }, tokenCamarero);
+  assert.equal(r.datos.total, 4 * 450);
+  const linea = r.datos.lineas[0];
+  // Sin enviar todavía no se cambia por esta vía.
+  assert.equal((await api('POST', `/pedidos/${p.id}/lineas/${linea.id}/cambio`,
+    { producto_id: tarta.id }, tokenCamarero)).estado, 409);
+  await api('POST', `/pedidos/${p.id}/enviar`, {}, tokenCamarero);
+
+  const opciones = (await api('GET', `/pedidos/${p.id}/lineas/${linea.id}/cambio`, null, tokenCamarero)).datos;
+  assert.equal(opciones.tipo, 'carta');
+  assert.equal(opciones.familia.nombre, 'Postres');
+  assert.equal(opciones.linea.cantidad_cambiable, 1);
+  assert.ok(opciones.opciones.every((o) => o.nombre !== 'Ensalada mixta'));
+  // Otra familia no vale.
+  assert.equal((await api('POST', `/pedidos/${p.id}/lineas/${linea.id}/cambio`,
+    { producto_id: ensalada.id }, tokenCamarero)).estado, 400);
+
+  // 4 flanes en una línea: se cambia una unidad y quedan 3 + 1 tarta.
+  r = await api('POST', `/pedidos/${p.id}/lineas/${linea.id}/cambio`,
+    { producto_id: tarta.id }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  assert.equal(r.datos.cambio.cantidad, 1);
+  assert.equal(r.datos.cambio.diferencia_importe, 550 - 450);
+  assert.equal(r.datos.pedido.total, 3 * 450 + 550);
+  const resto = r.datos.pedido.lineas.find((l) => l.id === linea.id);
+  assert.equal(resto.nombre, 'Flan casero');
+  assert.equal(resto.cantidad, 3);
+  const nueva = r.datos.pedido.lineas.find((l) => l.id === r.datos.cambio.linea_id);
+  assert.equal(nueva.nombre, 'Tarta de queso');
+  assert.equal(nueva.cantidad, 1);
+  assert.equal(nueva.precio_unitario, 550);
+  assert.equal(nueva.cambio_de_nombre, 'Flan casero');
+
+  // En preparación el camarero también puede: coulant y luego helado.
+  r = await api('POST', `/pedidos/${p.id}/lineas/${nueva.id}/cambio`,
+    { producto_id: coulant.id }, tokenCamarero);
+  assert.equal(r.datos.pedido.total, 3 * 450 + 600);
+  await api('POST', `/cocina/lineas/${nueva.id}/estado`, { estado_cocina: 'en_preparacion' }, tokenCamarero);
+  r = await api('POST', `/pedidos/${p.id}/lineas/${nueva.id}/cambio`,
+    { producto_id: helado.id }, tokenCamarero);
+  assert.equal(r.estado, 200, JSON.stringify(r.datos));
+  assert.equal(r.datos.cambio.estado_anterior, 'en_preparacion');
+  assert.equal(r.datos.pedido.total, 3 * 450 + 400);
+  assert.equal(r.datos.pedido.lineas.find((l) => l.id === nueva.id).estado_cocina, 'pendiente');
+
+  await api('POST', `/pedidos/${p.id}/anular`, { motivo: 'test cambio carta' });
+});
+
+test('cambio de plato: comanda CAMBIO encolada en la estación', async () => {
+  const impresos = [];
+  const { srv: srvCambio, llamar, camarero } = await servidorCola({
+    autoIniciar: false,
+    imprimir: async (trabajo) => { impresos.push(trabajo); return { impreso: true }; },
+  });
+  try {
+    const cat = (await llamar('GET', '/catalogo', null, camarero)).datos;
+    const flan = cat.productos.find((x) => x.nombre === 'Flan casero');
+    const tarta = cat.productos.find((x) => x.nombre === 'Tarta de queso');
+    const mesa = (await llamar('GET', '/sala', null, camarero)).datos.zonas[0].mesas[0];
+    const p = (await llamar('POST', '/pedidos', { mesa_id: mesa.id, comensales: 1 }, camarero)).datos;
+    await llamar('POST', `/pedidos/${p.id}/lineas`,
+      { lineas: [{ producto_id: flan.id, tiempo: 3 }] }, camarero);
+    let r = await llamar('POST', `/pedidos/${p.id}/enviar`, {}, camarero);
+    const linea = r.datos.pedido.lineas[0];
+    r = await llamar('POST', `/pedidos/${p.id}/lineas/${linea.id}/cambio`,
+      { producto_id: tarta.id }, camarero);
+    assert.equal(r.estado, 200, JSON.stringify(r.datos));
+    assert.equal(r.datos.comandas.length, 1);
+    assert.equal(r.datos.comandas[0].impreso, true);
+    assert.ok(r.datos.comandas[0].trabajo_id);
+    assert.match(r.datos.comandas[0].texto, /\*\*\* CAMBIO \*\*\*/);
+    assert.match(r.datos.comandas[0].texto, new RegExp(`MESA ${mesa.nombre}`));
+    assert.match(r.datos.comandas[0].texto, /SALE:\s+1 x Flan casero/);
+    assert.match(r.datos.comandas[0].texto, /ENTRA: 1 x Tarta de queso/);
+    const cola = (await llamar('GET', '/impresion/trabajos', null, camarero)).datos;
+    assert.equal(cola.trabajos.length, 2);
+    assert.match(cola.trabajos[0].descripcion, /cambio Flan casero → Tarta de queso/);
+    assert.equal(impresos.length, 2);
+    // Cocina ve la tarta pendiente con el aviso, no el flan.
+    const tarjeta = (await llamar('GET', '/cocina', null, camarero)).datos.comandas
+      .find((t) => t.pedido_id === p.id);
+    assert.deepEqual(tarjeta.lineas.map((l) => l.nombre), ['Tarta de queso']);
+    assert.equal(tarjeta.lineas[0].cambio.de_nombre, 'Flan casero');
+    assert.equal(tarjeta.lineas[0].estado_cocina, 'pendiente');
+  } finally {
+    await srvCambio.cerrar();
   }
 });
