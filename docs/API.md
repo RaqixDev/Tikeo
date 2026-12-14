@@ -169,27 +169,55 @@ Pantalla de cocina/barra: convive con la comanda impresa, no la sustituye.
 Cualquier usuario autenticado puede verla y avanzar estados; no hace falta encargado.
 
 ```http
-GET  /api/cocina                          → { generado_en, estaciones, comandas }
-GET  /api/cocina?impresora_id=3           → solo esa estación (cocina, barra…)
+GET  /api/cocina                          → { generado_en, vista, estaciones, contadores, comandas }
+GET  /api/cocina?impresora_id=3           → una tarjeta por mesa, solo líneas de esa estación
+GET  /api/cocina?vista=terminadas         → mesas terminadas de las últimas 12 horas
 POST /api/cocina/lineas/:id/estado        { estado_cocina: "en_preparacion" }
-POST /api/cocina/tarjeta/estado           { pedido_id, tiempo, impresora_id, estado_cocina: "listo" | "servido" }
+POST /api/cocina/tarjeta/estado           { pedido_id, estado_cocina: "listo" | "servido" }
+POST /api/cocina/tarjeta/estado           { pedido_id, tiempo?, impresora_id?, estado_cocina, reabrir? }
 ```
 
-`comandas` son tarjetas agrupadas por **pedido + tiempo + estación** (`impresora_id`, `null` =
-sin estación), ordenadas por antigüedad: `{ id, pedido_id, mesa_id, mesa_nombre, nombre, comensales,
-usuario_nombre, tiempo, tiempo_nombre, tiempo_etiqueta, impresora_id, impresora_nombre,
-enviado_en, marchado_en, minutos, estado_cocina, anulada, lineas: [{ id, nombre, cantidad,
-modificadores, notas, tiempo, estado, estado_cocina, anulada, anulado_motivo, enviado_en,
-marchado_en, preparando_en, listo_en, servido_en }] }`. `estaciones` son las impresoras de
-comandas activas (las que no son de tickets), para el selector de pantalla.
+`comandas` son tarjetas agrupadas por **pedido/mesa: una sola tarjeta por mesa** con todos
+sus platos, ordenadas por antigüedad de la primera línea activa sin servir. Con filtro de
+estación la tarjeta sigue siendo una por mesa, pero solo trae las líneas de esa estación.
+Cada tarjeta: `{ id, pedido_id, mesa_id, mesa_nombre, nombre, comensales, usuario_nombre,
+impresora_id, impresora_nombre, enviado_en, marchado_en, minutos, estado_cocina, anulada,
+terminada, terminado_en, pendientes_envio, progreso: { listas, total }, lineas: [{ id, nombre, cantidad, modificadores, notas, tiempo,
+tiempo_nombre, tiempo_etiqueta, impresora_id, impresora_nombre, estado, estado_cocina,
+anulada, anulado_motivo, enviado_en, marchado_en, preparando_en, listo_en, servido_en }],
+secciones: [{ tiempo, tiempo_nombre, tiempo_etiqueta, lineas }] }`. Las líneas van ordenadas
+por tiempo (bebidas, 1º, 2º, postre) y `secciones` las agrupa bajo su encabezado, solo con
+los tiempos que tengan líneas. `impresora_id`/`impresora_nombre` de la tarjeta reflejan el
+filtro aplicado (`null` en «Todas»). `estaciones` son las impresoras de comandas activas
+(las que no son de tickets), para el selector de pantalla.
 
-Solo aparecen líneas ya enviadas a cocina y aún no servidas. El estado de preparación avanza
+La vista por defecto (`vista=en_cocina`) trae las mesas con algo sin servir o sin
+enviar; los platos ya servidos de una mesa que sigue en cocina se quedan visibles en su
+tarjeta para poder retrocederlos. `vista=terminadas` (también `terminadas=1`) trae las
+mesas cuyas líneas activas visibles están todas servidas y sin líneas pendientes de
+enviar, terminadas en las **últimas 12 horas** —para que un servicio que cruza la
+medianoche no las pierda al cambiar el día—, ordenadas de más reciente a más antigua,
+con `terminado_en` (hora del último servido). Con filtro de estación, una mesa consta
+terminada si están servidas las líneas de esa estación, y solo se muestran esas.
+`contadores: { en_cocina, terminadas }` cuenta ambas vistas con el filtro aplicado.
+Una vista desconocida responde **400**. El estado de preparación avanza
 `pendiente` → `en_preparacion` → `listo` → `servido`, con sus marcas de tiempo; por línea se
-puede retroceder un paso si cocina se equivoca, pero saltar pasos responde **409** (para eso está
-el botón de tarjeta, que marca todo listo o servido de golpe) y un estado desconocido **400**.
-Al servirse todo, la tarjeta desaparece. Una línea anulada después de enviarla —o una cuenta
-anulada con líneas enviadas— se sigue viendo como aviso, con `anulada: true` y su motivo, durante
-2 horas. Cada cambio emite el evento WebSocket `cocina` y queda en auditoría.
+puede retroceder un paso si cocina se equivoca, pero saltar pasos responde **409** (para eso
+están los botones de tarjeta/sección, que marcan listo o servido de golpe) y un estado
+desconocido **400**. `POST /api/cocina/tarjeta/estado` sin `tiempo` ni `impresora_id` marca
+la mesa completa; con `tiempo` marca solo esa sección, y con `impresora_id` solo las líneas
+de esa estación (lo visible en el filtro). Compatibilidad: la llamada antigua
+`{ pedido_id, tiempo, impresora_id }` sigue marcando esa sección en esa estación, y
+`impresora_id: null` explícito sigue siendo «sin estación». Al servirse todo lo visible, la
+tarjeta pasa de En cocina a Terminadas. **Reabrir**: pasar a `listo` una mesa o sección ya
+servida la devuelve a En cocina en estado listo —con `reabrir: true` solo retroceden las
+líneas servidas; sin esa marca, si todo lo acotado está servido se entiende reapertura y
+si hay mezcla `listo` solo avanza lo no servido—. La respuesta lleva `reapertura: true`
+cuando se ha reabierto algo, y la reapertura queda en auditoría (`cocina_reabrir`, además
+del `cocina_estado` de cada línea). Retroceder un solo plato servido a `listo` con
+`POST /api/cocina/lineas/:id/estado` también reabre su mesa. Una línea anulada después de enviarla —o una cuenta anulada con líneas
+enviadas— se sigue viendo como aviso, con `anulada: true` y su motivo, durante 2 horas. Cada
+cambio emite el evento WebSocket `cocina` y queda en auditoría.
 
 ### Cola de impresión
 

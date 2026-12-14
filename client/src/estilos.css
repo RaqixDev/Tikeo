@@ -381,14 +381,6 @@ select.campo { appearance: auto; }
   display: flex; flex-direction: column; overflow: hidden; height: auto;
   scroll-margin-top: 4px; transition: box-shadow .25s, border-color .25s;
 }
-.kds-tarjeta.resaltada { border-color: var(--primario); box-shadow: 0 0 0 4px rgba(59, 130, 246, .55); }
-.kds-otros {
-  flex: none; text-align: left; width: 100%;
-  background: rgba(59, 130, 246, .22); border: none; border-bottom: 2px solid var(--primario);
-  color: #a5d8ff; font-size: 15px; font-weight: 800; line-height: 1.3;
-  padding: 8px 12px; min-height: 44px; touch-action: pan-y;
-}
-.kds-otros:active { background: rgba(59, 130, 246, .4); }
 .kds-tarjeta.aviso { border-color: var(--aviso); }
 .kds-tarjeta.tarde { border-color: var(--peligro); box-shadow: 0 0 0 2px rgba(229, 72, 77, .35); }
 .kds-tarjeta.anulada { border-color: var(--peligro); }
@@ -409,18 +401,41 @@ select.campo { appearance: auto; }
   flex: none; background: rgba(229, 72, 77, .2); color: #ffa8a8; font-weight: 800;
   padding: 8px 12px; font-size: 16px; text-transform: uppercase; letter-spacing: .03em;
 }
-/* Lista a altura natural. Solo una tarjeta excepcionalmente larga
-   (clase .larga, más de 8 líneas) desplaza por dentro, mostrando
-   siempre varias líneas completas. */
+/* Lista a altura natural. Solo una mesa excepcionalmente larga
+   (clase .larga, más de 11 líneas) desplaza por dentro, mostrando
+   siempre al menos 8 líneas completas con sus encabezados de tiempo. */
 .kds-lineas { display: flex; flex-direction: column; flex: none; }
 .kds-tarjeta.larga .kds-lineas {
-  max-height: calc(8 * 52px); overflow-y: auto; overflow-x: hidden;
+  max-height: calc(8 * 52px + 4 * 38px); overflow-y: auto; overflow-x: hidden;
   touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   scrollbar-width: auto;
 }
 .kds-tarjeta.larga .kds-lineas::-webkit-scrollbar { width: 12px; }
 .kds-tarjeta.larga .kds-lineas::-webkit-scrollbar-thumb { background: var(--suave); border-radius: 6px; border: 2px solid var(--panel); }
 .kds-tarjeta.larga .kds-lineas::-webkit-scrollbar-track { background: var(--panel-2); }
+/* Secciones por tiempo dentro de la única tarjeta de la mesa. */
+.kds-seccion { display: flex; flex-direction: column; flex: none; }
+.kds-seccion-cab {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 38px; padding: 4px 8px 4px 12px;
+  background: var(--panel-3); border-bottom: 1px solid var(--borde);
+  border-left: 5px solid var(--suave);
+}
+.kds-seccion.tiempo-0 .kds-seccion-cab { border-left-color: #4dabf7; }
+.kds-seccion.tiempo-1 .kds-seccion-cab { border-left-color: #69db7c; }
+.kds-seccion.tiempo-2 .kds-seccion-cab { border-left-color: #ffa94d; }
+.kds-seccion.tiempo-3 .kds-seccion-cab { border-left-color: #da77f2; }
+.kds-seccion-titulo {
+  font-size: 16px; font-weight: 900; text-transform: uppercase; letter-spacing: .06em;
+}
+.kds-seccion-btn {
+  min-height: 40px; padding: 6px 14px; border-radius: 9px; cursor: pointer;
+  background: rgba(34, 165, 90, .2); border: 1px solid var(--ok);
+  color: #8ce99a; font-size: 15px; font-weight: 800; touch-action: pan-y;
+}
+.kds-seccion-btn:active { background: rgba(34, 165, 90, .38); }
+.kds-seccion-btn:disabled { opacity: .55; }
+.kds-seccion-ok { color: #8ce99a; font-size: 14px; font-weight: 900; text-transform: uppercase; padding-right: 6px; }
 .kds-linea {
   display: grid; grid-template-columns: 48px 1fr auto auto; gap: 8px; align-items: center;
   padding: 6px 12px; border-bottom: 1px solid var(--panel-2); cursor: pointer; min-height: 52px;
@@ -456,6 +471,16 @@ select.campo { appearance: auto; }
 .kds-pie .btn { min-height: 44px; padding: 8px 10px; font-size: 16px; }
 .kds-pie .btn:only-child { grid-column: 1 / -1; }
 .kds-btn-listo { background: rgba(34, 165, 90, .2); border-color: var(--ok); color: #8ce99a; font-weight: 700; }
+.kds-btn-reabrir { background: rgba(245, 159, 0, .18); border-color: var(--aviso); color: #ffc078; font-weight: 800; }
+.kds-seccion-reabrir { background: rgba(245, 159, 0, .16); border-color: var(--aviso); color: #ffc078; }
+/* Vista Terminadas: atenuadas pero legibles, para consultar y reabrir. */
+.kds-tarjeta.terminada { border-color: var(--borde); filter: saturate(.55); }
+.kds-tarjeta.terminada .kds-cab { background: var(--panel); }
+.kds-tarjeta.terminada .kds-mesa { color: var(--suave); }
+.kds-tarjeta.terminada .kds-linea.estado-servido { opacity: .82; }
+.kds-tarjeta.terminada .kds-seccion-cab { background: var(--panel-2); }
+.kds-hora { background: rgba(34, 165, 90, .18); color: #8ce99a; }
+.kds-vistas .pestana { min-height: 48px; font-size: 16px; }
 
 /* Densidad compacta automática con más de 4 tarjetas: algo menor,
    pero siempre legible a distancia y sin colapsar nunca. */
@@ -464,12 +489,14 @@ select.campo { appearance: auto; }
 .kds-rejilla.compacta .kds-mesa { font-size: 20px; }
 .kds-rejilla.compacta .kds-mesa small { font-size: 12px; }
 .kds-rejilla.compacta .kds-minutos { font-size: 16px; padding: 3px 8px; }
-.kds-rejilla.compacta .kds-otros { font-size: 14px; min-height: 40px; padding: 6px 10px; }
+.kds-rejilla.compacta .kds-rejilla.compacta .kds-seccion-cab { min-height: 34px; padding: 3px 6px 3px 10px; }
+.kds-rejilla.compacta .kds-seccion-titulo { font-size: 14px; }
+.kds-rejilla.compacta .kds-seccion-btn { min-height: 36px; font-size: 14px; padding: 4px 10px; }
 .kds-rejilla.compacta .kds-linea { min-height: 46px; padding: 5px 10px; grid-template-columns: 42px 1fr auto auto; }
 .kds-rejilla.compacta .kds-cant { font-size: 22px; }
 .kds-rejilla.compacta .kds-nombre { font-size: 17px; }
 .kds-rejilla.compacta .kds-nombre small { font-size: 13px; }
-.kds-rejilla.compacta .kds-tarjeta.larga .kds-lineas { max-height: calc(8 * 46px); }
+.kds-rejilla.compacta .kds-tarjeta.larga .kds-lineas { max-height: calc(8 * 46px + 4 * 34px); }
 .kds-rejilla.compacta .kds-pie { padding: 6px; }
 .kds-rejilla.compacta .kds-pie .btn { min-height: 42px; font-size: 15px; }
 
