@@ -5,10 +5,16 @@
 // valida la copia, se guarda una copia automática de la BD actual y se deja
 // un marcador `tikeo.restaurar.json` junto a la BD; al siguiente arranque,
 // antes de abrir la BD, `aplicarRestauracionPendiente` copia la copia
-// elegida a un temporal en la misma carpeta y la renombra sobre la BD
-// (atómico en el mismo volumen), borrando -wal/-shm viejos. Si algo falla
-// antes del renombrado, la BD viva queda intacta y el marcador se aparta
-// como `.fallida.json` para no entrar en bucle.
+// elegida a un temporal en la misma carpeta y la renombra sobre la BD,
+// borrando antes -wal/-shm viejos. En Windows un fichero SQLite con
+// sentencias sin cerrar queda bloqueado (EPERM/EBUSY al borrar o renombrar,
+// cosa que en Linux no pasa), así que: todas las sentencias se cierran
+// antes que su conexión, el borrado de -wal/-shm NO se traga el error
+// (un WAL viejo superviviente se reaplicaría sobre la BD restaurada y
+// desharía la restauración), y borrar/sustituir se reintenta con espera
+// ante EPERM/EBUSY/EACCES, con copia sobre el destino como último recurso.
+// Si algo falla, la BD viva queda intacta, el marcador se aparta como
+// `.fallida.json` para no entrar en bucle y el error queda en el log.
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -19,6 +25,54 @@ const VERSION_ESQUEMA = Math.max(...MIGRACIONES.map((m) => m.version));
 const TABLAS_REQUERIDAS = ['config', 'usuarios', 'productos', 'mesas', 'pedidos', 'turnos', 'migraciones'];
 const MAX_LOG_BYTES = 512 * 1024;
 const MAX_LINEAS_MEMORIA = 500;
+
+// ---------- Ficheros en Windows ----------
+// Borrar o renombrar un fichero que otro proceso (o una sentencia SQLite
+// sin cerrar de este mismo proceso) aún tiene abierto da EPERM/EBUSY en
+// Windows; en Linux esas operaciones tienen éxito aunque el fichero siga
+// abierto. Reintentos cortos con espera síncrona: esto corre al arrancar,
+// antes de abrir la BD y de escuchar peticiones, así que bloquear unos
+// cientos de ms es aceptable.
+const CODIGOS_REINTENTABLES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const dormirSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+function reintentarSync(fn, intentos = 8) {
+  let espera = 25;
+  for (let i = 1; ; i++) {
+    try { return fn(); }
+    catch (e) {
+      if (i >= intentos || !CODIGOS_REINTENTABLES.has(e.code)) throw e;
+      dormirSync(espera);
+      espera = Math.min(espera * 2, 400);
+    }
+  }
+}
+
+// Borra si existe; que no exista no es error, pero un EPERM persistente
+// SÍ se propaga: seguir adelante con un -wal viejo desharía la restauración.
+function borrarSiExiste(ruta) {
+  try {
+    reintentarSync(() => fs.unlinkSync(ruta));
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+}
+
+// Sustituye destino por temporal: renombrado (atómico en el mismo volumen)
+// con reintentos y, si Windows sigue bloqueando el renombrado, copia sobre
+// el destino y borra el temporal.
+function reemplazarFichero(temporal, destino) {
+  try {
+    reintentarSync(() => fs.renameSync(temporal, destino));
+    return;
+  } catch (e) {
+    if (!CODIGOS_REINTENTABLES.has(e.code)) throw e;
+  }
+  reintentarSync(() => fs.copyFileSync(temporal, destino));
+  const fd = fs.openSync(destino, 'r+');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  borrarSiExiste(temporal);
+}
 
 // ---------- Logs ----------
 // Anillo en memoria + fichero rotativo sencillo (tikeo.log y tikeo.log.1)
@@ -83,31 +137,36 @@ function resumenCopia(ruta) {
     throw new Error('no es una base de datos SQLite');
 
   const copia = new DatabaseSync(ruta, { readOnly: true });
+  // Las sentencias se cierran antes que la conexión: en Windows una
+  // sentencia sin cerrar mantiene el fichero bloqueado y el renombrado
+  // posterior de la restauración falla con EPERM.
+  const sentencias = [];
+  const preparar = (sql) => { const s = copia.prepare(sql); sentencias.push(s); return s; };
   try {
-    const integridad = copia.prepare('PRAGMA integrity_check').get();
+    const integridad = preparar('PRAGMA integrity_check').get();
     const valorIntegridad = integridad && Object.values(integridad)[0];
     if (valorIntegridad !== 'ok') throw new Error(`integridad: ${valorIntegridad || 'desconocida'}`);
 
-    const tablas = new Set(copia.prepare(
+    const tablas = new Set(preparar(
       "SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
     const faltan = TABLAS_REQUERIDAS.filter((t) => !tablas.has(t));
     if (faltan.length) throw new Error(`no parece una copia de Tikeo (faltan tablas: ${faltan.join(', ')})`);
 
-    const migraciones = copia.prepare('SELECT version FROM migraciones ORDER BY version').all().map((r) => r.version);
+    const migraciones = preparar('SELECT version FROM migraciones ORDER BY version').all().map((r) => r.version);
     const versionEsquema = migraciones.length ? Math.max(...migraciones) : 0;
     if (versionEsquema > VERSION_ESQUEMA)
       throw new Error(`esquema v${versionEsquema} más nuevo que el de esta versión de Tikeo (v${VERSION_ESQUEMA})`);
 
     const cuenta = (tabla, donde = '') =>
-      copia.prepare(`SELECT COUNT(*) AS n FROM ${tabla} ${donde}`).get().n;
+      preparar(`SELECT COUNT(*) AS n FROM ${tabla} ${donde}`).get().n;
     const admins = cuenta('usuarios', "WHERE activo = 1 AND rol = 'admin'");
     if (!admins) throw new Error('no tiene ningún administrador activo: al restaurarla no se podría entrar');
 
-    const negocio = copia.prepare("SELECT valor FROM config WHERE clave = 'negocio_nombre'").get();
-    const ultimoTicket = copia.prepare(
+    const negocio = preparar("SELECT valor FROM config WHERE clave = 'negocio_nombre'").get();
+    const ultimoTicket = preparar(
       `SELECT serie, numero, total, cerrado_en FROM pedidos
        WHERE numero IS NOT NULL ORDER BY cerrado_en DESC, id DESC LIMIT 1`).get() || null;
-    const ultimoCierreZ = copia.prepare(
+    const ultimoCierreZ = preparar(
       `SELECT id, cerrado_en, efectivo_esperado, efectivo_contado FROM turnos
        WHERE cerrado_en IS NOT NULL ORDER BY cerrado_en DESC, id DESC LIMIT 1`).get() || null;
 
@@ -122,6 +181,7 @@ function resumenCopia(ruta) {
       ultimo_cierre_z: ultimoCierreZ,
     };
   } finally {
+    for (const s of sentencias.reverse()) { try { s.close?.(); } catch { /* ya cerrada */ } }
     copia.close();
   }
 }
@@ -160,11 +220,16 @@ function aplicarRestauracionPendiente(ficheroDb, carpetaBackups, registro = null
     const destino = marcador.replace(/\.json$/, '.fallida.json');
     try {
       fs.writeFileSync(destino, JSON.stringify({ ...pendiente, marcador: undefined, error: motivo, fallida_en: ahora() }, null, 2));
-      fs.unlinkSync(marcador);
-    } catch { /* si ni eso se puede, el error principal ya va en el log */ }
+      borrarSiExiste(marcador);
+    } catch (e) {
+      // Si ni apartar el marcador se puede, que al menos conste en el log
+      // de arranque: al siguiente reinicio se reintentará la restauración.
+      registro?.error(`No se pudo apartar el marcador de restauración (${marcador}): ${e.code || ''} ${e.message}`);
+    }
     registro?.error(`Restauración pendiente descartada: ${motivo}`);
     return { aplicada: false, fichero: pendiente.fichero || null, error: motivo };
   };
+  const motivoDe = (e) => `${e.code ? `${e.code}: ` : ''}${e.message}`;
 
   let ruta;
   try {
@@ -172,26 +237,29 @@ function aplicarRestauracionPendiente(ficheroDb, carpetaBackups, registro = null
     if (!fs.existsSync(ruta)) throw new Error(`la copia ${pendiente.fichero} ya no existe`);
     resumenCopia(ruta); // valida antes de tocar la BD viva
   } catch (e) {
-    return apartar(e.message);
+    return apartar(motivoDe(e));
   }
 
   const temporal = `${ficheroDb}.restaurando-${process.pid}`;
   try {
-    fs.copyFileSync(ruta, temporal);
+    reintentarSync(() => fs.copyFileSync(ruta, temporal));
     const fd = fs.openSync(temporal, 'r');
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     resumenCopia(temporal);
-    // Fuera WAL/SHM de la BD anterior: pertenecen a los datos viejos.
-    for (const sufijo of ['-wal', '-shm']) {
-      try { fs.unlinkSync(`${ficheroDb}${sufijo}`); } catch { /* no existía */ }
-    }
-    fs.renameSync(temporal, ficheroDb);
-    fs.unlinkSync(marcador);
+    // Fuera WAL/SHM de la BD anterior: pertenecen a los datos viejos. Si no
+    // se pueden borrar (Windows: EPERM/EBUSY) NO se sigue: un -wal viejo
+    // se reaplicaría sobre la BD restaurada al abrirla y desharía el cambio.
+    for (const sufijo of ['-wal', '-shm']) borrarSiExiste(`${ficheroDb}${sufijo}`);
+    reemplazarFichero(temporal, ficheroDb);
+    resumenCopia(ficheroDb); // la BD ya sustituida se lee y es válida
+    // El marcador tiene que desaparecer sí o sí: si quedara, el siguiente
+    // arranque restauraría otra vez encima de datos ya nuevos.
+    borrarSiExiste(marcador);
     registro?.info(`Base de datos restaurada desde la copia ${pendiente.fichero} (copia previa: ${pendiente.copia_previa || 'sin copia previa'})`);
     return { aplicada: true, fichero: pendiente.fichero, copia_previa: pendiente.copia_previa || null };
   } catch (e) {
-    try { fs.unlinkSync(temporal); } catch { /* ya no está */ }
-    return apartar(e.message);
+    try { borrarSiExiste(temporal); } catch { /* el error principal va en el log */ }
+    return apartar(motivoDe(e));
   }
 }
 
@@ -289,7 +357,7 @@ class ServicioSistema {
     };
     const temporal = `${marcador}.tmp-${process.pid}`;
     fs.writeFileSync(temporal, JSON.stringify(contenido, null, 2));
-    fs.renameSync(temporal, marcador);
+    reemplazarFichero(temporal, marcador);
     this.auditar?.(ctx, 'restaurar_preparada', 'copia', null, { fichero: nombre, copia_previa: previa.nombre });
     this.registro?.aviso(`Restauración preparada desde ${nombre}; se aplicará al reiniciar Tikeo. Copia previa de lo actual: ${previa.nombre}`);
     return {
@@ -305,7 +373,7 @@ class ServicioSistema {
   cancelarRestauracion(ctx) {
     const pendiente = leerMarcador(this.ficheroDb);
     if (!pendiente) throw err.conflicto('No hay ninguna restauración pendiente');
-    fs.unlinkSync(pendiente.marcador);
+    borrarSiExiste(pendiente.marcador);
     this.auditar?.(ctx, 'restaurar_cancelada', 'copia', null, { fichero: pendiente.fichero });
     this.registro?.info(`Restauración pendiente cancelada (${pendiente.fichero})`);
     return { ok: true, fichero: pendiente.fichero };
