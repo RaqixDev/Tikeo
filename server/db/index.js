@@ -100,6 +100,16 @@ class Database {
   }
 
   close() {
+    if (this.cerrada) return;
+    this.cerrada = true;
+    // Cerrar primero las sentencias cacheadas: en Windows una sentencia
+    // sin cerrar mantiene el fichero de la BD (y su -wal/-shm) bloqueado,
+    // y la restauración al reiniciar no puede borrarlos ni sustituir la BD.
+    for (const s of this.cache.values()) { try { s.close?.(); } catch { /* ya cerrada */ } }
+    this.cache.clear();
+    // Checkpoint final: vuelca el WAL en la BD y lo deja vacío, para que
+    // no quede un -wal viejo que reaplicar sobre una BD restaurada.
+    try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch { /* cerrar igualmente */ }
     this.db.close();
   }
 }
