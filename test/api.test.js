@@ -2408,3 +2408,47 @@ test('cambio de plato: comanda CAMBIO encolada en la estación', async () => {
     await srvCambio.cerrar();
   }
 });
+
+test('autoactualización: descarga sola, instala solo a petición y con copia previa', async () => {
+  const { EventEmitter } = require('node:events');
+  const { crearActualizador } = require('../electron/actualizaciones');
+  const falso = new EventEmitter();
+  let comprobaciones = 0;
+  let instalaciones = 0;
+  falso.checkForUpdates = async () => {
+    comprobaciones++;
+    falso.emit('update-available', { version: '0.3.1' });
+    falso.emit('download-progress', { percent: 55 });
+    falso.emit('update-downloaded', { version: '0.3.1' });
+  };
+  falso.quitAndInstall = () => { instalaciones++; };
+  const copias = [];
+  const act = crearActualizador({
+    autoUpdater: falso, versionActual: '0.3.0', empaquetada: true, dev: false,
+    esperaArranqueMs: 0, intervaloMs: 60 * 60 * 1000,
+    hacerCopia: async (v) => { copias.push(v); return `backups/tikeo-antes-de-actualizar-a-${v}.db`; },
+  });
+  act.iniciar();
+  assert.equal(falso.autoDownload, true);
+  assert.equal(falso.autoInstallOnAppQuit, false, 'nunca debe instalar solo al cerrar');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(comprobaciones, 1);
+  assert.equal(act.estado().fase, 'descargada');
+  assert.equal(act.estado().version_nueva, '0.3.1');
+  assert.equal(instalaciones, 0, 'descargada no significa instalada: espera al usuario');
+  const r = await act.instalar();
+  assert.equal(r.ok, true);
+  assert.deepEqual(copias, ['0.3.1'], 'copia de seguridad antes de instalar');
+  assert.equal(instalaciones, 1);
+  act.detener();
+
+  // En desarrollo no se comprueba nada.
+  const dev = crearActualizador({
+    autoUpdater: falso, versionActual: '0.3.0', empaquetada: false, dev: true, esperaArranqueMs: 0,
+  });
+  dev.iniciar();
+  await new Promise((r2) => setTimeout(r2, 30));
+  assert.equal(dev.estado().fase, 'desactivada');
+  assert.equal(comprobaciones, 1, 'en desarrollo no debe llamar a checkForUpdates');
+  dev.detener();
+});
