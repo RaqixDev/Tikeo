@@ -1210,6 +1210,12 @@ test('restauración: se prepara, se puede cancelar y se aplica al reiniciar', as
     // Sigue con los datos cambiados: preparar no restaura en caliente.
     assert.equal((await sesion.llamar('GET', '/config', null, sesion.admin)).datos.negocio_nombre, 'Nombre cambiado');
 
+    // Esquema posterior a la copia: la restauración (contenido con
+    // ATTACH, sin sustituir el fichero) debe llevárselo también.
+    sesion.srv.db.exec('CREATE TABLE tabla_posterior (id INTEGER PRIMARY KEY, x TEXT)');
+    sesion.srv.db.exec('CREATE INDEX idx_tabla_posterior ON tabla_posterior(x)');
+    sesion.srv.db.exec("INSERT INTO tabla_posterior (x) VALUES ('fuera')");
+
     // Preparar de nuevo y reiniciar: ahora sí se aplica.
     r = await sesion.llamar('POST', '/backups/restaurar', { fichero: copia.nombre, confirmar: true }, sesion.admin);
     assert.equal(r.estado, 200);
@@ -1222,10 +1228,55 @@ test('restauración: se prepara, se puede cancelar y se aplica al reiniciar', as
     assert.equal((await sesion.llamar('GET', '/config', null, sesion.admin)).datos.negocio_nombre, 'Mi Restaurante');
     const cat2 = (await sesion.llamar('GET', '/catalogo', null, sesion.admin)).datos;
     assert.equal(cat2.productos.some((p) => p.nombre === 'Producto posterior a la copia'), false);
+    // Ni la tabla posterior ni su índice sobreviven; los índices de la
+    // copia vuelven con su esquema.
+    const objetos = sesion.srv.db.all(
+      "SELECT type, name FROM sqlite_master WHERE name IN ('tabla_posterior', 'idx_tabla_posterior', 'idx_productos_familia')");
+    assert.deepEqual(objetos.map((o) => `${o.type}:${o.name}`), ['index:idx_productos_familia']);
     // La copia previa de lo cambiado sigue disponible para deshacer.
     const lista2 = (await sesion.llamar('GET', '/backups', null, sesion.admin)).datos;
     assert.ok(lista2.copias.some((c) => c.previa_a_restaurar && c.valida));
     assert.equal(lista2.restauracion_pendiente, null);
+  } finally {
+    await sesion.srv.cerrar();
+    fs.rmSync(carpeta, { recursive: true, force: true });
+  }
+});
+
+test('restauración: si la copia rompe claves foráneas, la BD viva queda intacta', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'tikeo-restaurar-fk-'));
+  let sesion = await servidorSistema(carpeta);
+  try {
+    const copia = (await sesion.llamar('POST', '/backup', {}, sesion.admin)).datos;
+    await sesion.llamar('PUT', '/config', { negocio_nombre: 'Nombre cambiado' }, sesion.admin);
+
+    // Copia «válida» para el resumen (integridad ok, admin presente) pero
+    // con una fila que rompe una clave foránea: la restauración por
+    // contenido debe detectarlo dentro de la transacción y revertir.
+    const rutaCopia = path.join(carpeta, 'backups', copia.nombre);
+    const rota = new DatabaseSync(rutaCopia);
+    rota.exec('PRAGMA foreign_keys = OFF');
+    rota.prepare(
+      `INSERT INTO pedidos (mesa_id, estado, nombre) VALUES (999999, 'abierto', 'Huérfano')`).run();
+    rota.close();
+
+    const r = await sesion.llamar('POST', '/backups/restaurar',
+      { fichero: copia.nombre, confirmar: true }, sesion.admin);
+    assert.equal(r.estado, 200);
+    await sesion.srv.cerrar();
+
+    sesion = await servidorSistema(carpeta);
+    // Ni restaurada ni a medias: sigue el nombre cambiado y no hay
+    // restauración pendiente (el marcador se apartó como fallida).
+    assert.equal((await sesion.llamar('GET', '/config', null, sesion.admin)).datos.negocio_nombre, 'Nombre cambiado');
+    assert.equal(sesion.srv.db.get("SELECT COUNT(*) AS n FROM pedidos WHERE nombre = 'Huérfano'").n, 0);
+    const lista = (await sesion.llamar('GET', '/backups', null, sesion.admin)).datos;
+    assert.equal(lista.restauracion_pendiente, null);
+    assert.ok(fs.existsSync(path.join(carpeta, 'tikeo.restaurar.fallida.json')));
   } finally {
     await sesion.srv.cerrar();
     fs.rmSync(carpeta, { recursive: true, force: true });
