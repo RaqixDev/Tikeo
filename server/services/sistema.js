@@ -196,13 +196,14 @@ function aplicarRestauracionPendiente(ficheroDb, carpetaBackups, registro = null
 }
 
 class ServicioSistema {
-  constructor(db, { ficheroDb, carpetaBackups, carpetaDatos, versionApp, versionApi, puerto, ips, colaImpresion, registro, auditar }) {
+  constructor(db, { ficheroDb, carpetaBackups, carpetaDatos, versionApp, versionApi, actualizacion, puerto, ips, colaImpresion, registro, auditar }) {
     this.db = db;
     this.ficheroDb = ficheroDb;
     this.carpetaBackups = carpetaBackups;
     this.carpetaDatos = carpetaDatos || (ficheroDb && ficheroDb !== ':memory:' ? path.dirname(ficheroDb) : null);
     this.versionApp = versionApp || null;
     this.versionApi = versionApi;
+    this.actualizacion = actualizacion || null; // función o null fuera del TPV
     this.puerto = puerto; // función: el puerto real se conoce tras escuchar
     this.ips = ips;
     this.colaImpresion = colaImpresion;
@@ -336,6 +337,7 @@ class ServicioSistema {
     return {
       generado_en: ahora(),
       version_app: this.versionApp,
+      actualizacion: this.actualizacion ? this.actualizacion() : null,
       version_api: this.versionApi,
       version_esquema: VERSION_ESQUEMA,
       migraciones: db.all('SELECT version, nombre, aplicada_en FROM migraciones ORDER BY version'),
