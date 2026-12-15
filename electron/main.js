@@ -4,11 +4,15 @@ const { app, BrowserWindow, ipcMain, dialog, globalShortcut, Menu } = require('e
 const path = require('node:path');
 const fs = require('node:fs');
 const { crearServidor } = require('../server');
+const { crearActualizador } = require('./actualizaciones');
 
 const DEV = process.argv.includes('--dev');
 const RAIZ = path.join(__dirname, '..');
 let ventana = null;
 let servidor = null;
+let actualizador = null;
+// Estado de actualización compartido con Estado del sistema (servidor).
+const refActualizacion = { estado: null };
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -69,6 +73,41 @@ function copiaDiaria(cfg) {
   }
 }
 
+// Autoactualización: solo en la app instalada (empaquetada). Descarga en
+// segundo plano y avisa dentro de Tikeo; instala solo si el usuario toca
+// «Reiniciar e instalar», tras copia de seguridad de la base de datos.
+function iniciarActualizaciones(cfg) {
+  let autoUpdater = null;
+  try {
+    if (app.isPackaged && !DEV) ({ autoUpdater } = require('electron-updater'));
+  } catch (e) {
+    servidor.registro.error(`Actualizaciones: no se pudo cargar electron-updater (${e.message || e}).`);
+  }
+  actualizador = crearActualizador({
+    autoUpdater,
+    versionActual: app.getVersion(),
+    empaquetada: app.isPackaged,
+    dev: DEV,
+    log: (m) => servidor.registro.info(m),
+    alCambiar: (estado) => {
+      refActualizacion.estado = estado;
+      if (ventana && !ventana.isDestroyed())
+        ventana.webContents.send('actualizacion', estado);
+    },
+    hacerCopia: async (versionNueva) => {
+      const carpeta = path.join(cfg.carpetaDatos, 'backups');
+      fs.mkdirSync(carpeta, { recursive: true });
+      const fecha = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const destino = path.join(carpeta,
+        `tikeo-antes-de-actualizar-a-${versionNueva || 'nueva'}-${fecha}.db`);
+      servidor.db.backup(destino);
+      return destino;
+    },
+  });
+  refActualizacion.estado = actualizador.estado();
+  actualizador.iniciar();
+}
+
 async function iniciar() {
   Menu.setApplicationMenu(null);
   const cfg = leerConfigLocal();
@@ -80,6 +119,7 @@ async function iniciar() {
       carpetaBackups: path.join(cfg.carpetaDatos, 'backups'),
       carpetaDatos: cfg.carpetaDatos,
       versionApp: app.getVersion(),
+      actualizacion: () => refActualizacion.estado,
       imprimirWindows,
     });
   } catch (e) {
@@ -95,6 +135,9 @@ async function iniciar() {
 
   ipcMain.handle('impresoras', () => ventana.webContents.getPrintersAsync());
   ipcMain.handle('info', () => ({ version: app.getVersion(), datos: cfg.carpetaDatos, puerto: servidor.puerto }));
+  ipcMain.handle('actualizacion-estado', () => (actualizador ? actualizador.estado() : refActualizacion.estado));
+  ipcMain.handle('actualizacion-instalar', () => actualizador.instalar());
+  iniciarActualizaciones(cfg);
 
   ventana = new BrowserWindow({
     width: 1366,
