@@ -534,6 +534,13 @@ select.campo { appearance: auto; }
   font-size: 15px;
 }
 .aviso-impresion span { flex: 1; }
+.aviso-actualizacion {
+  display: flex; align-items: center; gap: 14px; padding: 10px 16px;
+  background: rgba(34, 165, 90, .18); border-bottom: 2px solid #22a55a;
+  font-size: 15px;
+}
+.aviso-actualizacion span { flex: 1; }
+.aviso-actualizacion .btn { min-height: 44px; padding: 8px 16px; }
 .pantalla-impresion { height: 100%; overflow: auto; padding: 18px; }
 .aviso-duplicado { max-width: 900px; line-height: 1.45; }
 .estado-impresion {
