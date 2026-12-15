@@ -81,10 +81,53 @@ Teclas: **F11** activa o desactiva la pantalla completa. **Ctrl+Shift+I** abre l
 
 La primera vez que arranca, Windows pregunta si permite a Tikeo usar la red. Acéptalo para **redes privadas**, o los comanderos no podrán conectarse.
 
+## Instalar en el TPV y actualizaciones automáticas
+
+### Instalar por primera vez
+
+1. En el TPV, abre la página de versiones: https://github.com/RaqixDev/Tikeo/releases
+2. Descarga el instalador de la última versión, `Tikeo-Setup-X.Y.Z.exe`.
+3. Ejecútalo. Como el instalador **todavía no lleva firma de código**, Windows SmartScreen puede enseñar una pantalla azul de «Windows protegió su PC». No es un virus: es que Windows no conoce al editor. Toca **«Más información»** y después **«Ejecutar de todas formas»**.
+4. Sigue el asistente (se instala solo para tu usuario de Windows, sin pedir contraseña de administrador) y deja marcado el acceso directo **«Tikeo TPV»** en el escritorio.
+5. Al abrirlo por primera vez, Windows preguntará si permites a Tikeo usar la red: acéptalo para **redes privadas**, o los comanderos no podrán conectarse.
+6. Entra con el usuario Administrador (PIN 1234) y cambia o desactiva los usuarios de ejemplo en **Gestión → Usuarios** antes de usarlo en el local.
+
+### Dónde quedan los datos
+
+Los datos **no** van dentro de la carpeta del programa, así que actualizar o reinstalar no los borra. Están en `%APPDATA%\tikeo\`:
+
+- `tikeo.db`: la base de datos (mesas, carta, tickets, caja…).
+- `backups\`: copias de seguridad, incluida la que se hace sola antes de cada actualización.
+- `logs\`: registro del servidor y de las actualizaciones.
+- `tikeo.config.json`: puerto y pantalla completa del puesto.
+
+### Cómo llegan las actualizaciones
+
+No hay que hacer pull ni abrir VS Code en el TPV:
+
+1. Tikeo instalado comprueba solo si hay versión nueva al arrancar y cada 4 horas, mirando las Releases de GitHub.
+2. Si la hay, la **descarga en segundo plano** sin interrumpir el servicio.
+3. Cuando está descargada aparece un aviso dentro de Tikeo: **«Nueva versión X descargada»**, con botones **«Ahora no»** y **«Reiniciar e instalar»**.
+4. Tikeo **nunca se reinicia ni se instala solo** en mitad del servicio. Cuando cierres, toca «Reiniciar e instalar»: antes se hace una copia de seguridad automática (`backups\tikeo-antes-de-actualizar-a-X.Y.Z-fecha.db`), se instala la versión nueva y Tikeo vuelve a abrir solo.
+5. Si el TPV no tiene internet o GitHub no responde, no pasa nada ni sale ningún aviso molesto: queda anotado en los logs y en **Gestión → Estado del sistema**, y se reintenta en la siguiente comprobación.
+
+Para que el TPV reciba una versión nueva, esa versión tiene que estar publicada como Release (siguiente apartado). La primera instalación siempre es a mano con el instalador; a partir de ahí, todo llega solo.
+
+### Publicar una versión nueva (para quien programa)
+
+1. Sube la versión en `package.json` (p. ej. de `0.3.0` a `0.3.1`) y sincroniza el lockfile con `npm install --package-lock-only`.
+2. Fusiona el cambio a `main` como siempre.
+3. Crea y sube una etiqueta con la misma versión: `git tag v0.3.1 && git push origin v0.3.1`.
+4. GitHub Actions (workflow **Publicar instalador**) compila en un runner Windows el instalador NSIS x64 y crea la Release `v0.3.1` con `Tikeo-Setup-0.3.1.exe`, `latest.yml` y el `.blockmap`, que es lo que el TPV necesita para detectar y descargar la actualización.
+5. Los TPV instalados la detectarán en su siguiente comprobación.
+
+Ojo: la etiqueta y `package.json` deben decir la misma versión; si no coinciden, el workflow falla a propósito y no publica nada.
+
+
 ## Estructura
 
 ```
-electron/        app de escritorio: arranque, ventana, impresión en Windows, copias
+electron/        app de escritorio: arranque, ventana, impresión en Windows, copias, autoactualización
 server/          API REST + WebSocket
   db/            esquema, migraciones y datos iniciales
   services/      lógica de pedidos, menús del día, caja, cocina, impresión (cola persistente) y sistema (copias/restauración/estado)

@@ -35,6 +35,7 @@ async function crearServidor({
   carpetaBackups = null,
   carpetaDatos = null,
   versionApp = null,
+  actualizacion = null, // () => estado de autoactualización (solo Electron empaquetado)
   imprimirWindows = null,
   datosDemo = true,
   relojMenus = null, // hora inyectable para la franja de menús (tests)
@@ -70,6 +71,7 @@ async function crearServidor({
     ficheroDb, carpetaBackups, carpetaDatos: datos,
     versionApp: versionApp || (() => { try { return require('../package.json').version; } catch { return null; } })(),
     versionApi: VERSION_API,
+    actualizacion,
     puerto: () => servidor.puerto,
     ips: ipsLocales,
     colaImpresion,

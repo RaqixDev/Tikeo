@@ -1,0 +1,55 @@
+name: Publicar instalador
+
+# Al crear una etiqueta vX.Y.Z (p. ej. v0.3.0), un runner Windows compila
+# el instalador NSIS x64 y lo publica como Release de GitHub con los
+# ficheros que electron-updater necesita para autoactualizar el TPV:
+# Tikeo-Setup-X.Y.Z.exe, latest.yml y el .blockmap.
+#
+# Antes de etiquetar: sube "version" en package.json a la misma X.Y.Z
+# (el workflow lo comprueba y falla si no coincide).
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write # solo para crear la Release y subir sus ficheros
+
+concurrency:
+  group: publicar-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: La etiqueta debe coincidir con package.json
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $etiqueta = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($version -ne $etiqueta) {
+            throw "La etiqueta es v$etiqueta pero package.json dice $version. Sube la versión antes de etiquetar."
+          }
+          Write-Host "Publicando Tikeo $version"
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Compilar instalador y publicar Release
+        run: npx vite build && npx electron-builder --win --x64 --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Guardar el instalador también como artefacto del workflow
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tikeo-instalador-${{ github.ref_name }}
+          path: |
+            release/*.exe
+            release/latest.yml
+            release/*.blockmap
+          if-no-files-found: error
