@@ -28,3 +28,17 @@ jobs:
       # así no se descarga Electron en CI.
       - run: npm ci --omit=dev --ignore-scripts
       - run: npm test
+
+  # El TPV real es Windows: bloqueos de fichero (EPERM/EBUSY al borrar
+  # -wal/-shm o sustituir la BD al restaurar) solo se ven aquí, no en
+  # Ubuntu. Este job caza esa clase de fallo antes de etiquetar una versión.
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --omit=dev --ignore-scripts
+      - run: npm test
