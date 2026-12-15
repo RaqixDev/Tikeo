@@ -1,20 +1,22 @@
 // Copias de seguridad, restauración y estado del sistema.
 //
-// Restauración: nunca se sustituye la base de datos con el servidor en
-// marcha (hay conexiones, WAL y cola de impresión vivos). Al pedirla se
-// valida la copia, se guarda una copia automática de la BD actual y se deja
-// un marcador `tikeo.restaurar.json` junto a la BD; al siguiente arranque,
-// antes de abrir la BD, `aplicarRestauracionPendiente` copia la copia
-// elegida a un temporal en la misma carpeta y la renombra sobre la BD,
-// borrando antes -wal/-shm viejos. En Windows un fichero SQLite con
-// sentencias sin cerrar queda bloqueado (EPERM/EBUSY al borrar o renombrar,
-// cosa que en Linux no pasa), así que: todas las sentencias se cierran
-// antes que su conexión, el borrado de -wal/-shm NO se traga el error
-// (un WAL viejo superviviente se reaplicaría sobre la BD restaurada y
-// desharía la restauración), y borrar/sustituir se reintenta con espera
-// ante EPERM/EBUSY/EACCES, con copia sobre el destino como último recurso.
-// Si algo falla, la BD viva queda intacta, el marcador se aparta como
-// `.fallida.json` para no entrar en bucle y el error queda en el log.
+// Restauración: nunca se restaura con el servidor en marcha (hay
+// conexiones, WAL y cola de impresión vivos). Al pedirla se valida la
+// copia, se guarda una copia automática de la BD actual y se deja un
+// marcador `tikeo.restaurar.json` junto a la BD; al siguiente arranque,
+// antes de abrir la BD para servir, `aplicarRestauracionPendiente`
+// restaura el CONTENIDO de la copia dentro de la propia BD viva: la
+// adjunta con ATTACH y, en una única transacción, borra el esquema
+// actual, recrea el de la copia (tablas, índices, vistas, disparadores)
+// y copia los datos. No se sustituye ni se borra ningún fichero de BD:
+// en Windows, borrar/renombrar el .db o su -wal/-shm choca con los
+// bloqueos de fichero (EPERM/EBUSY) aunque las conexiones se cierren, y
+// esa vía dejó la restauración sin aplicar en el runner Windows de CI.
+// Con ATTACH todo pasa por el motor SQLite sobre el fichero ya abierto:
+// el WAL es el de la BD viva y la transacción lo deja coherente, sin
+// WAL viejo que reaplicar. Si algo falla a mitad, ROLLBACK y la BD viva
+// queda como estaba; el marcador se aparta como `.fallida.json` para no
+// entrar en bucle y el error queda en el log.
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -211,6 +213,108 @@ function leerMarcador(ficheroDb) {
   catch { return { fichero: null, error: 'marcador ilegible', marcador }; }
 }
 
+const citarId = (nombre) => `"${String(nombre).replace(/"/g, '""')}"`;
+
+// Restaura el contenido de `rutaCopia` dentro de la BD viva `ficheroDb`
+// sin sustituir el fichero: ATTACH + una transacción que borra el
+// esquema actual, recrea el de la copia y copia los datos. Es la vía
+// fiable en Windows, donde borrar/renombrar el .db o su -wal/-shm da
+// EPERM/EBUSY con cualquier handle residual. Si algo falla, ROLLBACK:
+// la BD viva queda exactamente como estaba.
+function restaurarContenido(ficheroDb, rutaCopia) {
+  fs.mkdirSync(path.dirname(ficheroDb), { recursive: true });
+  const viva = new DatabaseSync(ficheroDb);
+  const sentencias = [];
+  const preparar = (sql) => { const s = viva.prepare(sql); sentencias.push(s); return s; };
+  const consultar = (sql, ...params) => preparar(sql).all(...params);
+  const uno = (sql, ...params) => preparar(sql).get(...params);
+  let adjunta = false;
+  try {
+    viva.exec('PRAGMA busy_timeout = 5000;');
+    viva.exec('PRAGMA journal_mode = WAL;');
+    preparar('ATTACH DATABASE ? AS copia').run(rutaCopia);
+    adjunta = true;
+
+    // Esquema de la copia, en orden de creación. Las tablas virtuales
+    // (FTS y similares) tienen tablas sombra que no se pueden copiar
+    // así; Tikeo no las usa y una copia con ellas se rechaza entera
+    // antes de tocar la BD viva.
+    const objetos = consultar(
+      `SELECT type, name, tbl_name, sql FROM copia.sqlite_master
+       WHERE name NOT LIKE 'sqlite_%' ORDER BY rowid`);
+    if (objetos.some((o) => o.sql && /^CREATE\s+VIRTUAL\s+TABLE/i.test(o.sql)))
+      throw new Error('la copia contiene tablas virtuales, que esta restauración no sabe copiar');
+    const tablasCopia = objetos.filter((o) => o.type === 'table' && o.sql);
+    const restoCopia = objetos.filter((o) => o.type !== 'table' && o.sql);
+    const versionUsuario = uno('PRAGMA copia.user_version').user_version;
+    const idAplicacion = uno('PRAGMA copia.application_id').application_id;
+    const tieneSecuenciaCopia = !!uno(
+      "SELECT 1 AS x FROM copia.sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'");
+
+    // Columnas copiables de cada tabla: fuera las generadas (SQLite no
+    // deja insertar en ellas; se recalculan solas).
+    const columnasDe = new Map();
+    for (const t of tablasCopia) {
+      const cols = consultar(`PRAGMA copia.table_xinfo(${citarId(t.name)})`)
+        .filter((c) => !c.hidden)
+        .map((c) => c.name);
+      columnasDe.set(t.name, cols);
+    }
+
+    // foreign_keys y legacy_alter_table solo se pueden cambiar fuera de
+    // la transacción. Con FK desactivadas se puede borrar y recrear en
+    // cualquier orden; la coherencia se verifica antes de confirmar.
+    viva.exec('PRAGMA foreign_keys = OFF;');
+    viva.exec('PRAGMA legacy_alter_table = ON;');
+    viva.exec('BEGIN IMMEDIATE');
+    try {
+      const actuales = consultar(
+        `SELECT type, name FROM main.sqlite_master
+         WHERE name NOT LIKE 'sqlite_%' ORDER BY rowid DESC`);
+      for (const tipo of ['trigger', 'view', 'table']) {
+        for (const o of actuales.filter((x) => x.type === tipo))
+          viva.exec(`DROP ${tipo.toUpperCase()} IF EXISTS main.${citarId(o.name)}`);
+      }
+      for (const t of tablasCopia) viva.exec(t.sql);
+      for (const t of tablasCopia) {
+        const cols = columnasDe.get(t.name).map(citarId).join(', ');
+        viva.exec(`INSERT INTO main.${citarId(t.name)} (${cols}) SELECT ${cols} FROM copia.${citarId(t.name)}`);
+      }
+      // sqlite_sequence: conservar los contadores de AUTOINCREMENT de la
+      // copia, no solo el máximo id presente tras copiar.
+      const tieneSecuenciaViva = !!uno(
+        "SELECT 1 AS x FROM main.sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'");
+      if (tieneSecuenciaViva) {
+        viva.exec('DELETE FROM main.sqlite_sequence');
+        if (tieneSecuenciaCopia)
+          viva.exec('INSERT INTO main.sqlite_sequence (name, seq) SELECT name, seq FROM copia.sqlite_sequence');
+      }
+      for (const o of restoCopia) viva.exec(o.sql);
+      viva.exec(`PRAGMA main.user_version = ${Number(versionUsuario) || 0}`);
+      viva.exec(`PRAGMA main.application_id = ${Number(idAplicacion) || 0}`);
+
+      const violaciones = consultar('PRAGMA main.foreign_key_check');
+      if (violaciones.length)
+        throw new Error(`la copia tiene ${violaciones.length} filas que rompen claves foráneas`);
+      const integridad = uno('PRAGMA main.integrity_check');
+      const valorIntegridad = integridad && Object.values(integridad)[0];
+      if (valorIntegridad !== 'ok')
+        throw new Error(`integridad tras restaurar: ${valorIntegridad || 'desconocida'}`);
+      viva.exec('COMMIT');
+    } catch (e) {
+      if (viva.isTransaction) { try { viva.exec('ROLLBACK'); } catch { /* el error principal es e */ } }
+      throw e;
+    }
+    // Checkpoint: la restauración queda volcada en el fichero principal
+    // y el WAL vacío; ningún dato viejo puede reaplicarse al reabrir.
+    try { viva.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch { /* la transacción ya confirmó */ }
+  } finally {
+    if (adjunta) { try { viva.exec('DETACH DATABASE copia'); } catch { /* cerrar igualmente */ } }
+    for (const s of sentencias.reverse()) { try { s.close?.(); } catch { /* ya cerrada */ } }
+    viva.close();
+  }
+}
+
 // Se llama ANTES de abrir la BD al arrancar. Devuelve qué ha hecho.
 function aplicarRestauracionPendiente(ficheroDb, carpetaBackups, registro = null) {
   const pendiente = leerMarcador(ficheroDb);
@@ -240,25 +344,17 @@ function aplicarRestauracionPendiente(ficheroDb, carpetaBackups, registro = null
     return apartar(motivoDe(e));
   }
 
-  const temporal = `${ficheroDb}.restaurando-${process.pid}`;
   try {
-    reintentarSync(() => fs.copyFileSync(ruta, temporal));
-    const fd = fs.openSync(temporal, 'r');
-    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    resumenCopia(temporal);
-    // Fuera WAL/SHM de la BD anterior: pertenecen a los datos viejos. Si no
-    // se pueden borrar (Windows: EPERM/EBUSY) NO se sigue: un -wal viejo
-    // se reaplicaría sobre la BD restaurada al abrirla y desharía el cambio.
-    for (const sufijo of ['-wal', '-shm']) borrarSiExiste(`${ficheroDb}${sufijo}`);
-    reemplazarFichero(temporal, ficheroDb);
-    resumenCopia(ficheroDb); // la BD ya sustituida se lee y es válida
+    // Contenido dentro de la BD viva (ATTACH + transacción), sin tocar
+    // el fichero: en Windows sustituirlo choca con los bloqueos.
+    restaurarContenido(ficheroDb, ruta);
+    resumenCopia(ficheroDb); // la BD ya restaurada se lee y es válida
     // El marcador tiene que desaparecer sí o sí: si quedara, el siguiente
     // arranque restauraría otra vez encima de datos ya nuevos.
     borrarSiExiste(marcador);
     registro?.info(`Base de datos restaurada desde la copia ${pendiente.fichero} (copia previa: ${pendiente.copia_previa || 'sin copia previa'})`);
     return { aplicada: true, fichero: pendiente.fichero, copia_previa: pendiente.copia_previa || null };
   } catch (e) {
-    try { borrarSiExiste(temporal); } catch { /* el error principal va en el log */ }
     return apartar(motivoDe(e));
   }
 }
@@ -470,4 +566,4 @@ class ServicioSistema {
   }
 }
 
-module.exports = { ServicioSistema, RegistroLogs, aplicarRestauracionPendiente, resumenCopia, rutaCopiaSegura, limpiar };
+module.exports = { ServicioSistema, RegistroLogs, aplicarRestauracionPendiente, restaurarContenido, resumenCopia, rutaCopiaSegura, limpiar };
