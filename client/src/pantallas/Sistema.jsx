@@ -13,6 +13,19 @@ const tamano = (bytes) => {
 const antiguedad = (horas) =>
   horas == null ? '—' : horas < 1 ? 'hace menos de 1 h' : horas < 48 ? `hace ${Math.round(horas)} h` : `hace ${Math.round(horas / 24)} días`;
 
+const textoActualizacion = (a) => {
+  switch (a.fase) {
+    case 'desactivada': return 'desactivadas en desarrollo; en el TPV instalado se comprueban solas.';
+    case 'al_dia': return `al día (${a.version_actual})${a.comprobado_en ? ` · comprobado ${a.comprobado_en}` : ''}.`;
+    case 'comprobando': return 'comprobando si hay versión nueva…';
+    case 'descargando': return `descargando la ${a.version_nueva} en segundo plano (${a.progreso ?? 0}%).`;
+    case 'descargada': return `versión ${a.version_nueva} descargada, esperando «Reiniciar e instalar».`;
+    case 'instalando': return `instalando la ${a.version_nueva}…`;
+    case 'error': return `última comprobación fallida${a.comprobado_en ? ` (${a.comprobado_en})` : ''}: ${a.error || 'sin detalle'}. Se reintentará sola.`;
+    default: return 'sin comprobar todavía.';
+  }
+};
+
 function Semaforo({ estado, titulo, detalle }) {
   return (
     <div className={`semaforo semaforo-${estado}`}>
@@ -97,6 +110,11 @@ export function PanelSistema() {
             {datos.carpeta_datos ? ` · carpeta ${datos.carpeta_datos}` : ''}
           </p>
           <p className="texto-suave">Migraciones aplicadas: {datos.migraciones.map((m) => `v${m.version}`).join(', ')}</p>
+          {datos.actualizacion && (
+            <p className="texto-suave">
+              Actualizaciones: {textoActualizacion(datos.actualizacion)}
+            </p>
+          )}
         </div>
         <div className="tarjeta">
           <h3>Impresoras</h3>
