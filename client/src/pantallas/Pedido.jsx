@@ -6,7 +6,7 @@ import { euros, cantidad, useDatos, duracion, aCentimos, esEncargado, useEvento 
 import Cobro, { asegurarCaja } from './Cobro';
 import { SelectorMesa } from './Sala';
 import { AsistenteMenu, agruparMenus, resumenElecciones, textoFranja } from './Menus';
-import { NOTAS_RAPIDAS as NOTAS_RAPIDAS_DEF, NOMBRE_NOTA, textoAlergenos, conflictoAlergia, esNotaAlergia } from '../alergenos';
+import { NOTAS_RAPIDAS as NOTAS_RAPIDAS_DEF, NOMBRE_NOTA, conflictoAlergia, esNotaAlergia } from '../alergenos';
 
 const NOTAS_RAPIDAS = ['Para compartir', 'Sin sal', 'Poco hecho', 'Muy hecho', 'Sin gluten', 'Alergia', 'Marchar ya', 'Para llevar', 'Templado', 'Rápido'];
 
@@ -506,6 +506,7 @@ export default function Pedido({ pedidoId }) {
 
         {lineaSel && lineaSel.estado !== 'anulado' && !lineaSel.menu_instancia && (
           <div className="linea-acciones">
+            <div className="linea-acciones-fila">
             <button className="btn" onClick={() => cambiarCantidad(lineaSel, -1)}>−</button>
             <button className="btn" onClick={() => cambiarCantidad(lineaSel, 1)}>＋</button>
             <button className="btn" onClick={() => notaLinea(lineaSel)}>✎ Nota</button>
@@ -517,6 +518,7 @@ export default function Pedido({ pedidoId }) {
             )}
             {esEncargado(usuario) && lineaSel.estado === 'pendiente' && <button className="btn" onClick={() => precioLinea(lineaSel)}>€ Precio</button>}
             <button className="btn btn-peligro" onClick={() => eliminarLinea(lineaSel)}>{lineaSel.estado === 'pendiente' ? '🗑 Quitar' : 'Anular'}</button>
+            </div>
             {lineaSel.estado === 'pendiente' && (
               <div className="linea-notas-rapidas" aria-label="Notas rápidas">
                 {NOTAS_RAPIDAS_DEF.map((n) => {
@@ -693,7 +695,6 @@ export default function Pedido({ pedidoId }) {
               {p.disponible
                 ? <span className="producto-precio">{p.precio_libre ? 'Precio libre' : euros(p.precio)}</span>
                 : <span className="producto-etiqueta-agotado">Agotado</span>}
-              <span className={`producto-alergenos ${p.alergenos?.length ? '' : 'sin-declarar'}`}>{textoAlergenos(p)}</span>
               {p.grupos_modificadores?.length > 0 && <span className="producto-mods">⋯</span>}
             </button>
           ))}
@@ -1014,7 +1015,6 @@ function ModalCambioPlato({ linea, datos, onConfirmar, onCerrar }) {
               onClick={() => elegir(o)}
             >
               <span className="menu-plato-nombre">{o.nombre_corto || o.nombre}
-                <small className={`producto-alergenos ${o.alergenos?.length ? '' : 'sin-declarar'}`}>{textoAlergenos(o)}</small>
               </span>
               {o.actual
                 ? <span className="menu-plato-precio">Actual</span>
@@ -1097,9 +1097,6 @@ function ModalModificadores({ producto, onAceptar, onCerrar }) {
         <button className="btn" onClick={onCerrar}>Cancelar</button>
         <button className="btn btn-primario" onClick={aceptar}>Añadir</button>
       </>}>
-      <p className={`ficha-alergenos ${producto.alergenos?.length ? '' : 'sin-declarar'}`}>
-        Alérgenos: <b>{textoAlergenos(producto)}</b>
-      </p>
       {grupos.map((g) => (
         <div key={g.id} className="grupo-mods">
           <h3>{g.nombre} {g.obligatorio ? <span className="etiqueta">obligatorio</span> : null} {!g.multiple && <span className="etiqueta suave">elige uno</span>}</h3>

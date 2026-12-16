@@ -203,7 +203,9 @@ select.campo { appearance: auto; }
 .linea-pendiente .linea-estado { color: var(--aviso); font-size: 22px; line-height: 16px; }
 .linea-pendiente { background: rgba(245, 159, 0, .06); }
 .linea-anulado { opacity: .45; text-decoration: line-through; }
-.linea-acciones { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 6px; padding: 8px; border-top: 1px solid var(--borde); background: var(--panel-2); }
+.linea-acciones { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-top: 1px solid var(--borde); background: var(--panel-2); flex: none; }
+.linea-acciones-fila { display: grid; grid-template-columns: 44px 44px 1fr 1fr 1.1fr; gap: 6px; }
+.linea-acciones-fila .btn { min-height: 52px; height: 52px; padding: 4px 4px; font-size: 15px; white-space: nowrap; }
 .linea-acciones .btn { font-size: 18px; }
 .ticket-totales { padding: 10px 14px; border-top: 1px solid var(--borde); display: grid; gap: 4px; }
 .ticket-totales div { display: flex; justify-content: space-between; color: var(--suave); }
@@ -343,7 +345,7 @@ select.campo { appearance: auto; }
 .grupo-tiempo-pend { color: var(--aviso); text-transform: none; letter-spacing: 0; }
 .linea-tiempos { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .linea-tiempos span { color: var(--suave); font-weight: 600; }
-.btn-tiempo { min-height: 44px; padding: 6px 14px; font-weight: 600; }
+.btn-tiempo { min-height: 44px; padding: 6px 10px; font-weight: 600; }
 .btn-tiempo.activo { background: var(--primario); border-color: var(--primario); color: #fff; }
 .btn-tiempo:disabled { opacity: .45; }
 .ticket-marchas { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; padding: 0 10px 8px; }
@@ -743,7 +745,7 @@ select.campo { appearance: auto; }
 .menu-eleccion.linea-anulado { opacity: .5; cursor: default; }
 .menu-eleccion.linea-anulado .menu-eleccion-nombre { text-decoration: line-through; }
 .menu-eleccion-base { cursor: default; border-bottom: 1px solid var(--panel-2); }
-.linea-acciones-menu { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); align-items: center; }
+.linea-acciones-menu { } .linea-acciones-menu > .btn { min-height: 52px; }
 .linea-acciones-menu .menu-acciones-titulo { grid-column: 1 / -1; }
 .menu-acciones-titulo { font-weight: 700; padding: 0 4px; }
 .menu-acciones-titulo small { display: block; color: var(--suave); font-weight: 500; font-size: 12px; }
@@ -787,14 +789,11 @@ select.campo { appearance: auto; }
 }
 
 /* ---------- Alérgenos y notas rápidas (0.3b) ---------- */
-.producto-alergenos { display: block; font-size: 12px; font-weight: 600; color: #ffd8a8; line-height: 1.25; }
-.producto-alergenos.sin-declarar { color: var(--suave); font-weight: 500; font-style: italic; }
-.ficha-alergenos { font-size: 16px; margin: 0 0 10px; color: #ffd8a8; }
-.ficha-alergenos.sin-declarar { color: var(--suave); font-style: italic; }
 .linea-alergia { color: #ffa8a8 !important; font-weight: 800; }
 .chip-alergia { border-color: rgba(229, 72, 77, .65); color: #ffa8a8; font-weight: 700; }
 .chip-alergia.activo { background: var(--peligro, #e03131); border-color: var(--peligro, #e03131); color: #fff; }
-.linea-notas-rapidas { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.linea-notas-rapidas { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 6px; width: 100%; }
+.linea-notas-rapidas .chip { min-height: 44px; justify-content: center; text-align: center; padding: 6px 8px; }
 .menu-notas-rapidas { margin-top: 6px; }
 .kds-linea.kds-alergia { background: rgba(229, 72, 77, .16); box-shadow: inset 4px 0 0 var(--peligro, #e03131); }
 .kds-nombre .kds-alergia-nota { color: #ffa8a8; font-weight: 900; text-transform: uppercase; letter-spacing: .02em; }

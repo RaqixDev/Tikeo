@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { get, post } from '../api';
 import { Modal, useUI } from '../componentes/ui';
 import { euros } from '../util';
-import { NOTAS_RAPIDAS, NOMBRE_NOTA, textoAlergenos, conflictoAlergia } from '../alergenos';
+import { NOTAS_RAPIDAS, NOMBRE_NOTA, conflictoAlergia } from '../alergenos';
 
 // Menú del día (0.3a), parte cliente: asistente táctil de pedido y
 // utilidades para tratar la instancia de un menú como grupo inseparable
@@ -365,7 +365,6 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
                   <span className="menu-plato-nombre">
                     {p.nombre_corto || p.nombre}
                     {veces > 0 && <span className="menu-plato-veces">×{veces}</span>}
-                    <small className={`producto-alergenos ${p.alergenos?.length ? '' : 'sin-declarar'}`}>{textoAlergenos(p)}</small>
                   </span>
                   {agotado
                     ? <span className="producto-etiqueta-agotado">Agotado</span>
@@ -396,7 +395,6 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
                     <span className="menu-resumen-grupo">{g.nombre}</span>
                     <span className="menu-resumen-plato">
                       {p ? p.nombre : <em>Sin {g.nombre.toLowerCase()} (sin descuento)</em>}
-                      {p && <small className={`producto-alergenos ${p.alergenos?.length ? '' : 'sin-declarar'}`}>{textoAlergenos(p)}</small>}
                       {(notasRapidas[`${g.id}:${persona}`] || []).length > 0 && (
                         <small className="linea-nota">✎ {(notasRapidas[`${g.id}:${persona}`] || []).map((c) => NOMBRE_NOTA[c] || c).join(' · ')}</small>
                       )}
