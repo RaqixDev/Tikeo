@@ -17,6 +17,7 @@ const { ColaImpresion } = require('./services/colaImpresion');
 const { ServicioSistema, RegistroLogs, aplicarRestauracionPendiente } = require('./services/sistema');
 const { montarCrud } = require('./crud');
 const { comprobarPin, nuevoToken, err, ErrorApi, entero, texto } = require('./util');
+const { decorarAlergenos } = require('./alergenos');
 
 const VERSION_API = 1;
 
@@ -217,7 +218,7 @@ async function crearServidor({
         : db.all(`SELECT * FROM ${tabla} WHERE ${activo} = 1 ORDER BY ${orden}`);
     const productos = sel('productos', 'activo', 'orden, nombre');
     const rel = db.all('SELECT producto_id, grupo_id FROM producto_grupos_modificadores');
-    for (const p of productos) p.grupos_modificadores = rel.filter((r) => r.producto_id === p.id).map((r) => r.grupo_id);
+    for (const p of productos) { p.grupos_modificadores = rel.filter((r) => r.producto_id === p.id).map((r) => r.grupo_id); decorarAlergenos(p); }
     res.json({
       generado_en: db.get("SELECT datetime('now','localtime') AS t").t,
       incremental: !!desde,
@@ -446,7 +447,7 @@ async function crearServidor({
 
   // Errores -> JSON { error, codigo }
   app.use((e, req, res, next) => {
-    if (e instanceof ErrorApi) return res.status(e.estado).json({ error: e.message, codigo: e.codigo });
+    if (e instanceof ErrorApi) return res.status(e.estado).json({ error: e.message, codigo: e.codigo, ...(e.detalles || {}) });
     if (e.type === 'entity.parse.failed') return res.status(400).json({ error: 'JSON no válido', codigo: 'peticion_invalida' });
     if (String(e.message).includes('UNIQUE constraint failed: pedidos.mesa_id'))
       return res.status(409).json({ error: 'La mesa ya tiene una cuenta abierta', codigo: 'conflicto' });

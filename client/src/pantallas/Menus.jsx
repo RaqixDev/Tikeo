@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { get, post } from '../api';
 import { Modal, useUI } from '../componentes/ui';
 import { euros } from '../util';
+import { NOTAS_RAPIDAS, NOMBRE_NOTA, textoAlergenos, conflictoAlergia } from '../alergenos';
 
 // Menú del día (0.3a), parte cliente: asistente táctil de pedido y
 // utilidades para tratar la instancia de un menú como grupo inseparable
@@ -87,6 +88,7 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
   const [paso, setPaso] = useState(0); // 0..grupos.length-1 elecciones; grupos.length = resumen
   const [elecciones, setElecciones] = useState({}); // grupo_id -> [producto_id|null, ...] en orden tecleado
   const [notas, setNotas] = useState({}); // `${grupo_id}:${persona}` -> texto
+  const [notasRapidas, setNotasRapidas] = useState({}); // `${grupo_id}:${persona}` -> [codigos]
   const [error, setError] = useState('');
   const [enviando, setEnviando] = useState(false);
 
@@ -117,14 +119,16 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
 
   const quitarEleccion = (g, indice) => {
     setElecciones((e) => ({ ...e, [g.id]: listaDe(g).filter((_, i) => i !== indice) }));
-    setNotas((n) => {
+    const desplazar = (n) => {
       const copia = { ...n };
       for (let i = indice; i < cantidad; i++) {
         if (copia[`${g.id}:${i + 1}`]) copia[`${g.id}:${i}`] = copia[`${g.id}:${i + 1}`];
         else delete copia[`${g.id}:${i}`];
       }
       return copia;
-    });
+    };
+    setNotas(desplazar);
+    setNotasRapidas(desplazar);
     setError('');
   };
 
@@ -142,6 +146,9 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
     setNotas((x) => Object.fromEntries(
       Object.entries(x).filter(([clave]) => Number(clave.split(':')[1]) < n),
     ));
+    setNotasRapidas((x) => Object.fromEntries(
+      Object.entries(x).filter(([clave]) => Number(clave.split(':')[1]) < n),
+    ));
     setError('');
     if (enResumen) {
       const incompleto = grupos.findIndex((g) => g.obligatorio && listaDe(g).length < n);
@@ -154,7 +161,7 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
     const n = await ui.pedirTexto({
       titulo: `Nota: ${productoEn(g, i)?.nombre || g.nombre}${cantidad > 1 ? ` · Persona ${i + 1}` : ''}`,
       inicial: notas[clave] || '',
-      sugerencias: ['Sin sal', 'Poco hecho', 'Muy hecho', 'Alergia', 'Para compartir'],
+      sugerencias: ['Sin sal', 'Poco hecho', 'Muy hecho', 'Sin gluten', 'Alergia', 'Para compartir', 'Marchar ya'],
     });
     if (n !== undefined) setNotas((x) => ({ ...x, [clave]: n }));
   };
@@ -169,6 +176,7 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
           grupo_id: g.id,
           producto_id: listaDe(g)[persona] ?? null,
           ...(notas[`${g.id}:${persona}`] ? { notas: notas[`${g.id}:${persona}`] } : {}),
+          ...(notasRapidas[`${g.id}:${persona}`]?.length ? { notas_rapidas: notasRapidas[`${g.id}:${persona}`] } : {}),
         })),
       }));
       const r = await post(`/pedidos/${pedidoId}/menus`, {
@@ -357,6 +365,7 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
                   <span className="menu-plato-nombre">
                     {p.nombre_corto || p.nombre}
                     {veces > 0 && <span className="menu-plato-veces">×{veces}</span>}
+                    <small className={`producto-alergenos ${p.alergenos?.length ? '' : 'sin-declarar'}`}>{textoAlergenos(p)}</small>
                   </span>
                   {agotado
                     ? <span className="producto-etiqueta-agotado">Agotado</span>
@@ -387,7 +396,38 @@ export function AsistenteMenu({ menu: menuInicial, cantidad: cantidadInicial = 1
                     <span className="menu-resumen-grupo">{g.nombre}</span>
                     <span className="menu-resumen-plato">
                       {p ? p.nombre : <em>Sin {g.nombre.toLowerCase()} (sin descuento)</em>}
+                      {p && <small className={`producto-alergenos ${p.alergenos?.length ? '' : 'sin-declarar'}`}>{textoAlergenos(p)}</small>}
+                      {(notasRapidas[`${g.id}:${persona}`] || []).length > 0 && (
+                        <small className="linea-nota">✎ {(notasRapidas[`${g.id}:${persona}`] || []).map((c) => NOMBRE_NOTA[c] || c).join(' · ')}</small>
+                      )}
                       {notas[`${g.id}:${persona}`] && <small className="linea-nota">✎ {notas[`${g.id}:${persona}`]}</small>}
+                      {p && (() => {
+                        const c = conflictoAlergia({
+                          nombre: p.nombre, notas: notas[`${g.id}:${persona}`],
+                          notas_rapidas: notasRapidas[`${g.id}:${persona}`] || [],
+                          alergenos: p.alergenos || [],
+                        });
+                        return c ? <small className="linea-alergia">⚠ {c.mensaje}. Al enviar habrá que confirmarlo.</small> : null;
+                      })()}
+                      {p && (
+                        <span className="chips menu-notas-rapidas">
+                          {NOTAS_RAPIDAS.map((n) => {
+                            const clave = `${g.id}:${persona}`;
+                            const activa = (notasRapidas[clave] || []).includes(n.codigo);
+                            return (
+                              <button key={n.codigo} type="button"
+                                className={`chip ${activa ? 'activo' : ''} ${n.codigo === 'alergia' || n.codigo === 'sin_gluten' ? 'chip-alergia' : ''}`}
+                                aria-pressed={activa}
+                                onClick={() => setNotasRapidas((x) => ({
+                                  ...x,
+                                  [clave]: activa
+                                    ? (x[clave] || []).filter((c) => c !== n.codigo)
+                                    : [...(x[clave] || []), n.codigo],
+                                }))}>{n.nombre}</button>
+                            );
+                          })}
+                        </span>
+                      )}
                     </span>
                     <span className="menu-resumen-suplemento">{p?.suplemento ? `+${euros(p.suplemento)}` : ''}</span>
                     {p && <button className="btn btn-peq" onClick={() => notaEleccion(g, persona)}>✎ Nota</button>}

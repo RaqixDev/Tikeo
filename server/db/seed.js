@@ -6,6 +6,7 @@ const { hashPin } = require('../util');
 // semilla solo corre en bases nuevas. Con él, el menú demo no resucita si el
 // encargado lo desactiva o borra todos los menús a propósito.
 const CLAVE_MENU_DEMO_SEMBRADO = 'menu_demo_sembrado';
+const CLAVE_ALERGENOS_DEMO_SEMBRADOS = 'alergenos_demo_sembrados';
 
 // Menú del día de ejemplo (14,50 €, L-V 13:00-16:00) a partir de los
 // productos de la carta demo, buscados por nombre. Si falta algún plato se
@@ -67,6 +68,42 @@ function asegurarMenuDemo(db) {
   });
 }
 
+// Alérgenos de ejemplo para la carta demo, buscados por nombre de plato.
+// Solo se marcan productos demo que nadie ha declarado todavía: si el
+// encargado ya revisó un plato, su declaración manda y no se pisa.
+const ALERGENOS_DEMO = [
+  ['cerveza', ['gluten']], ['copa rioja', ['sulfitos']], ['copa ribera', ['sulfitos']],
+  ['albari', ['sulfitos']], ['botella rioja', ['sulfitos']], ['tinto de verano', ['sulfitos']],
+  ['cortado', ['leche']], ['con leche', ['leche']], ['capuchino', ['leche']],
+  ['patatas bravas', ['huevo']], ['croquetas', ['gluten', 'huevo', 'leche']],
+  ['calamares', ['gluten', 'moluscos']], ['ensalada mixta', ['huevo']],
+  ['hamburguesa', ['gluten', 'leche', 'sesamo']], ['lubina', ['pescado']],
+  ['paella', ['crustaceos', 'moluscos', 'pescado']], ['pasta carbonara', ['gluten', 'huevo', 'leche']],
+  ['tarta de queso', ['gluten', 'huevo', 'leche']], ['flan', ['huevo', 'leche']],
+  ['helado', ['leche']], ['coulant', ['gluten', 'huevo', 'leche', 'frutos_cascara']],
+  // Declarados expresamente sin alérgenos de la lista:
+  ['agua', []], ['coca-cola', []], ['fanta', []], ['zumo', []], ['solo', []],
+  ['infusi', []], ['pimientos', []], ['jam', []], ['entrecot', []], ['solomillo', []],
+];
+
+function asegurarAlergenosDemo(db) {
+  return db.tx(() => {
+    if (db.get('SELECT valor FROM config WHERE clave = ?', CLAVE_ALERGENOS_DEMO_SEMBRADOS)?.valor)
+      return 0;
+    let marcados = 0;
+    for (const [fragmento, alergenos] of ALERGENOS_DEMO) {
+      const r = db.run(
+        `UPDATE productos SET alergenos_declarados = 1, alergenos_json = ?
+         WHERE activo = 1 AND alergenos_declarados = 0 AND lower(nombre) LIKE ?`,
+        JSON.stringify(alergenos), `%${fragmento}%`
+      );
+      marcados += r.cambios;
+    }
+    db.setConfig(CLAVE_ALERGENOS_DEMO_SEMBRADOS, '1');
+    return marcados;
+  });
+}
+
 // Datos mínimos para arrancar y, opcionalmente, una carta de ejemplo.
 function sembrarDatosIniciales(db, { datosDemo = true } = {}) {
   db.tx(() => {
@@ -103,6 +140,7 @@ function sembrarDatosIniciales(db, { datosDemo = true } = {}) {
       // Sin carta demo no hay menú demo que sembrar, ni ahora ni al
       // actualizar: queda registrado con el marcador.
       asegurarMenuDemo(db);
+      asegurarAlergenosDemo(db);
       return;
     }
 
@@ -182,7 +220,8 @@ function sembrarDatosIniciales(db, { datosDemo = true } = {}) {
 
     // Menú del día de ejemplo, igual que al actualizar una base existente.
     asegurarMenuDemo(db);
+    asegurarAlergenosDemo(db);
   });
 }
 
-module.exports = { sembrarDatosIniciales, asegurarMenuDemo, CLAVE_MENU_DEMO_SEMBRADO };
+module.exports = { sembrarDatosIniciales, asegurarMenuDemo, asegurarAlergenosDemo, CLAVE_MENU_DEMO_SEMBRADO, CLAVE_ALERGENOS_DEMO_SEMBRADOS };

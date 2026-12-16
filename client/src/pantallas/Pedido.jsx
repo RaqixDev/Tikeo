@@ -6,8 +6,9 @@ import { euros, cantidad, useDatos, duracion, aCentimos, esEncargado, useEvento 
 import Cobro, { asegurarCaja } from './Cobro';
 import { SelectorMesa } from './Sala';
 import { AsistenteMenu, agruparMenus, resumenElecciones, textoFranja } from './Menus';
+import { NOTAS_RAPIDAS as NOTAS_RAPIDAS_DEF, NOMBRE_NOTA, textoAlergenos, conflictoAlergia, esNotaAlergia } from '../alergenos';
 
-const NOTAS_RAPIDAS = ['Para compartir', 'Sin sal', 'Poco hecho', 'Muy hecho', 'Alergia', 'Para llevar', 'Templado', 'Rápido'];
+const NOTAS_RAPIDAS = ['Para compartir', 'Sin sal', 'Poco hecho', 'Muy hecho', 'Sin gluten', 'Alergia', 'Marchar ya', 'Para llevar', 'Templado', 'Rápido'];
 
 // Tiempos de la comanda: 0 bebidas, 1 primero, 2 segundo, 3 postre.
 export const TIEMPOS = [
@@ -95,19 +96,19 @@ export default function Pedido({ pedidoId }) {
     }
   };
 
-  const anadir = async (producto, mods = [], notas, precio) => {
+  const anadir = async (producto, mods = [], notas, precio, notasRapidas = []) => {
     const cant = multiplicador;
     setMultiplicador(1);
     // Tiempo elegido a mano, o el de la familia del producto si está en automático.
     // En automático no se manda `tiempo`: lo hereda el servidor de la familia.
     const tiempoEfectivo = tiempoSel ?? familias.find((f) => f.id === producto.familia_id)?.tiempo_defecto ?? 1;
     // Si ya hay una línea pendiente idéntica en el mismo tiempo, se suma cantidad
-    const igual = !mods.length && !notas && !producto.precio_libre &&
-      pedido.lineas.find((l) => l.estado === 'pendiente' && !l.menu_instancia && l.producto_id === producto.id && l.tiempo === tiempoEfectivo && !l.modificadores.length && !l.notas);
+    const igual = !mods.length && !notas && !notasRapidas.length && !producto.precio_libre &&
+      pedido.lineas.find((l) => l.estado === 'pendiente' && !l.menu_instancia && l.producto_id === producto.id && l.tiempo === tiempoEfectivo && !l.modificadores.length && !l.notas && !(l.notas_rapidas || []).length);
     const r = await ejecutar(() => igual
       ? patch(`/pedidos/${pedido.id}/lineas/${igual.id}`, { cantidad: igual.cantidad + cant })
       : post(`/pedidos/${pedido.id}/lineas`, {
-          lineas: [{ producto_id: producto.id, cantidad: cant, modificadores: mods.map((m) => m.id), notas, precio, ...(tiempoSel !== null ? { tiempo: tiempoSel } : {}) }],
+          lineas: [{ producto_id: producto.id, cantidad: cant, modificadores: mods.map((m) => m.id), notas, notas_rapidas: notasRapidas, precio, ...(tiempoSel !== null ? { tiempo: tiempoSel } : {}) }],
         }));
     if (r) {
       setSeleccion(igual ? igual.id : Math.max(...r.lineas.map((l) => l.id)));
@@ -140,7 +141,7 @@ export default function Pedido({ pedidoId }) {
     if (l.estado !== 'pendiente') {
       // Línea ya enviada: "+" añade otra igual; "−" requiere anular
       if (delta > 0) return ejecutar(() => post(`/pedidos/${pedido.id}/lineas`, {
-        lineas: [{ producto_id: l.producto_id, cantidad: 1, modificadores: l.modificadores.map((m) => m.id), notas: l.notas, tiempo: l.tiempo }],
+        lineas: [{ producto_id: l.producto_id, cantidad: 1, modificadores: l.modificadores.map((m) => m.id), notas: l.notas, notas_rapidas: l.notas_rapidas || [], tiempo: l.tiempo }],
       }));
       return eliminarLinea(l);
     }
@@ -299,7 +300,17 @@ export default function Pedido({ pedidoId }) {
 
   // Sin opciones envía todo lo pendiente. Con { tiempos: [0,1] } solo esos tiempos.
   const enviar = async (opciones = {}, etiqueta = 'Pedido enviado') => {
-    const r = await ejecutar(() => post(`/pedidos/${pedido.id}/enviar`, opciones));
+    let r;
+    try {
+      r = await post(`/pedidos/${pedido.id}/enviar`, opciones);
+    } catch (e) {
+      if (e.datos?.alergia && !opciones.confirmar_alergia) {
+        const ok = await ui.confirmar(`${e.message}`, { titulo: '⚠ Aviso de alergia', si: 'Enviar igualmente', peligro: true });
+        if (!ok) return null;
+        return enviar({ ...opciones, confirmar_alergia: true }, etiqueta);
+      }
+      ui.error(e); if (e.estado === 409) recargar(); return null;
+    }
     if (!r) return null;
     setPedido(r.pedido);
     const errores = r.comandas.filter((c) => c.error);
@@ -312,8 +323,18 @@ export default function Pedido({ pedidoId }) {
     return r;
   };
 
-  const marchar = async (tiempo) => {
-    const r = await ejecutar(() => post(`/pedidos/${pedido.id}/marchar`, { tiempo }));
+  const marchar = async (tiempo, confirmarAlergia = false) => {
+    let r;
+    try {
+      r = await post(`/pedidos/${pedido.id}/marchar`, { tiempo, ...(confirmarAlergia ? { confirmar_alergia: true } : {}) });
+    } catch (e) {
+      if (e.datos?.alergia && !confirmarAlergia) {
+        const ok = await ui.confirmar(`${e.message}`, { titulo: '⚠ Aviso de alergia', si: 'Marchar igualmente', peligro: true });
+        if (!ok) return null;
+        return marchar(tiempo, true);
+      }
+      ui.error(e); if (e.estado === 409) recargar(); return null;
+    }
     if (!r) return null;
     setPedido(r.pedido);
     const errores = r.comandas.filter((c) => c.error);
@@ -466,7 +487,12 @@ export default function Pedido({ pedidoId }) {
                 {l.nombre}
                 {l.modificadores.map((m) => <small key={m.id}>+ {m.nombre}{m.precio ? ` (${euros(m.precio)})` : ''}</small>)}
                 {l.cambio_de_nombre && <small className="linea-cambio">↔ Cambio: {l.cambio_de_nombre} → {l.nombre}</small>}
-                {l.notas && <small className="linea-nota">✎ {l.notas}</small>}
+                {(l.notas_rapidas || []).length > 0 && (
+                  <small className={esNotaAlergia(l) ? 'linea-alergia' : 'linea-nota'}>
+                    {esNotaAlergia(l) ? '⚠ ' : '✎ '}{(l.notas_rapidas || []).map((c) => NOMBRE_NOTA[c] || c).join(' · ')}
+                  </small>
+                )}
+                {l.notas && <small className={esNotaAlergia(l) ? 'linea-alergia' : 'linea-nota'}>✎ {l.notas}</small>}
                 {l.estado === 'anulado' && <small>Anulado{l.anulado_motivo ? `: ${l.anulado_motivo}` : ''}</small>}
               </span>
               <span className="linea-importe">{euros(Math.round(l.precio_unitario * l.cantidad))}</span>
@@ -492,6 +518,22 @@ export default function Pedido({ pedidoId }) {
             {esEncargado(usuario) && lineaSel.estado === 'pendiente' && <button className="btn" onClick={() => precioLinea(lineaSel)}>€ Precio</button>}
             <button className="btn btn-peligro" onClick={() => eliminarLinea(lineaSel)}>{lineaSel.estado === 'pendiente' ? '🗑 Quitar' : 'Anular'}</button>
             {lineaSel.estado === 'pendiente' && (
+              <div className="linea-notas-rapidas" aria-label="Notas rápidas">
+                {NOTAS_RAPIDAS_DEF.map((n) => {
+                  const activa = (lineaSel.notas_rapidas || []).includes(n.codigo);
+                  return (
+                    <button key={n.codigo} className={`chip ${activa ? 'activo' : ''} ${n.codigo === 'alergia' || n.codigo === 'sin_gluten' ? 'chip-alergia' : ''}`}
+                      aria-pressed={activa}
+                      onClick={() => ejecutar(() => patch(`/pedidos/${pedido.id}/lineas/${lineaSel.id}`, {
+                        notas_rapidas: activa
+                          ? (lineaSel.notas_rapidas || []).filter((c) => c !== n.codigo)
+                          : [...(lineaSel.notas_rapidas || []), n.codigo],
+                      }))}>{n.nombre}</button>
+                  );
+                })}
+              </div>
+            )}
+            {lineaSel.estado === 'pendiente' && (
               <div className="linea-tiempos">
                 <span>Tiempo:</span>
                 {TIEMPOS.map((t) => (
@@ -515,6 +557,22 @@ export default function Pedido({ pedidoId }) {
                   : 'Elección de menú: no se cambia cantidad, precio ni tiempo'}
               </small>
             </span>
+            {lineaSel.estado === 'pendiente' && (
+              <div className="linea-notas-rapidas" aria-label="Notas rápidas">
+                {NOTAS_RAPIDAS_DEF.map((n) => {
+                  const activa = (lineaSel.notas_rapidas || []).includes(n.codigo);
+                  return (
+                    <button key={n.codigo} className={`chip ${activa ? 'activo' : ''} ${n.codigo === 'alergia' || n.codigo === 'sin_gluten' ? 'chip-alergia' : ''}`}
+                      aria-pressed={activa}
+                      onClick={() => ejecutar(() => patch(`/pedidos/${pedido.id}/lineas/${lineaSel.id}`, {
+                        notas_rapidas: activa
+                          ? (lineaSel.notas_rapidas || []).filter((c) => c !== n.codigo)
+                          : [...(lineaSel.notas_rapidas || []), n.codigo],
+                      }))}>{n.nombre}</button>
+                  );
+                })}
+              </div>
+            )}
             {lineaSel.estado === 'pendiente' && <button className="btn" onClick={() => notaLinea(lineaSel)}>✎ Nota</button>}
             {lineaSel.estado === 'enviado' && (
               <button className="btn btn-cambio" onClick={() => abrirCambio(lineaSel)}
@@ -635,6 +693,7 @@ export default function Pedido({ pedidoId }) {
               {p.disponible
                 ? <span className="producto-precio">{p.precio_libre ? 'Precio libre' : euros(p.precio)}</span>
                 : <span className="producto-etiqueta-agotado">Agotado</span>}
+              <span className={`producto-alergenos ${p.alergenos?.length ? '' : 'sin-declarar'}`}>{textoAlergenos(p)}</span>
               {p.grupos_modificadores?.length > 0 && <span className="producto-mods">⋯</span>}
             </button>
           ))}
@@ -658,7 +717,7 @@ export default function Pedido({ pedidoId }) {
       )}
       {modal?.tipo === 'modificadores' && (
         <ModalModificadores producto={modal.producto} onCerrar={() => setModal(null)}
-          onAceptar={(mods, notas) => { setModal(null); anadir(modal.producto, mods, notas, modal.precio); }} />
+          onAceptar={(mods, notas, notasRapidas) => { setModal(null); anadir(modal.producto, mods, notas, modal.precio, notasRapidas); }} />
       )}
       {modal?.tipo === 'cobro' && (
         <Cobro pedido={pedido} lineas={modal.lineas} totalParcial={modal.total}
@@ -769,7 +828,12 @@ function GrupoMenuLinea({ grupo, abierto, seleccionado, seleccion, onCabecera, o
               <span className="menu-eleccion-nombre">
                 {l.nombre}
                 {l.cambio_de_nombre && <small className="linea-cambio">↔ Cambio: {l.cambio_de_nombre} → {l.nombre}</small>}
-                {l.notas && <small className="linea-nota">✎ {l.notas}</small>}
+                {(l.notas_rapidas || []).length > 0 && (
+                  <small className={esNotaAlergia(l) ? 'linea-alergia' : 'linea-nota'}>
+                    {esNotaAlergia(l) ? '⚠ ' : '✎ '}{(l.notas_rapidas || []).map((c) => NOMBRE_NOTA[c] || c).join(' · ')}
+                  </small>
+                )}
+                {l.notas && <small className={esNotaAlergia(l) ? 'linea-alergia' : 'linea-nota'}>✎ {l.notas}</small>}
                 {l.estado === 'anulado' && <small>Anulado{l.anulado_motivo ? `: ${l.anulado_motivo}` : ''}</small>}
               </span>
               <span className="menu-eleccion-importe">{l.precio_unitario ? `+${euros(l.precio_unitario)}` : ''}</span>
@@ -868,16 +932,27 @@ function ModalCambioPlato({ linea, datos, onConfirmar, onCerrar }) {
       return [...sinGrupo, m];
     });
   };
+  const conflicto = elegido ? conflictoAlergia({
+    nombre: elegido.nombre_corto || elegido.nombre, notas: linea.notas,
+    notas_rapidas: linea.notas_rapidas || [], modificadores: mods,
+    alergenos: elegido.alergenos || [],
+  }) : null;
   const confirmar = async () => {
     if (!elegido || enviando) return;
     if (faltaObligatorio) return ui.aviso(`Elige una opción de "${faltaObligatorio.nombre}"`, 'error');
     if (precioNuevo === null) return ui.aviso('Introduce el precio del plato nuevo', 'error');
+    if (conflicto) {
+      const ok = await ui.confirmar(`Aviso de alergia: ${conflicto.mensaje}. ¿Cambiarlo igualmente? Quedará registrado quién lo confirmó.`,
+        { titulo: '⚠ Aviso de alergia', si: 'Cambiar igualmente', peligro: true });
+      if (!ok) return;
+    }
     setEnviando(true);
     try {
       await onConfirmar({
         producto_id: elegido.producto_id,
         ...(mods.length ? { modificadores: mods.map((m) => m.id) } : {}),
         ...(elegido.precio_libre && !esMenu ? { precio: aCentimos(precioLibre) } : {}),
+        ...(conflicto ? { confirmar_alergia: true } : {}),
       });
     } finally {
       setEnviando(false);
@@ -938,7 +1013,9 @@ function ModalCambioPlato({ linea, datos, onConfirmar, onCerrar }) {
               className={`menu-plato ${elegidoId === o.producto_id ? 'activo' : ''} ${agotado ? 'agotado' : ''} ${o.actual ? 'actual' : ''}`}
               onClick={() => elegir(o)}
             >
-              <span className="menu-plato-nombre">{o.nombre_corto || o.nombre}</span>
+              <span className="menu-plato-nombre">{o.nombre_corto || o.nombre}
+                <small className={`producto-alergenos ${o.alergenos?.length ? '' : 'sin-declarar'}`}>{textoAlergenos(o)}</small>
+              </span>
               {o.actual
                 ? <span className="menu-plato-precio">Actual</span>
                 : agotado
@@ -976,7 +1053,10 @@ function ModalCambioPlato({ linea, datos, onConfirmar, onCerrar }) {
           </div>
         </div>
       ))}
-      {linea.notas && <p className="texto-suave">La nota «{linea.notas}» se conserva en el plato nuevo.</p>}
+      {conflicto && <div className="menu-error" role="alert">⚠ Aviso de alergia: {conflicto.mensaje}. Solo se cambia confirmándolo, y queda registrado.</div>}
+      {(linea.notas || (linea.notas_rapidas || []).length > 0) && (
+        <p className="texto-suave">Se conservan en el plato nuevo: {[...(linea.notas_rapidas || []).map((c) => NOMBRE_NOTA[c] || c), linea.notas].filter(Boolean).join(' · ')}</p>
+      )}
     </Modal>
   );
 }
@@ -986,7 +1066,13 @@ function ModalModificadores({ producto, onAceptar, onCerrar }) {
   const grupos = catalogo.grupos_modificadores.filter((g) => producto.grupos_modificadores.includes(g.id));
   const [elegidos, setElegidos] = useState([]);
   const [notas, setNotas] = useState('');
+  const [notasRapidas, setNotasRapidas] = useState([]);
   const ui = useUI();
+  const conflicto = conflictoAlergia({
+    nombre: producto.nombre_corto || producto.nombre, notas,
+    notas_rapidas: notasRapidas, modificadores: elegidos,
+    alergenos: producto.alergenos || [],
+  });
 
   const alternar = (g, m) => {
     setElegidos((sel) => {
@@ -999,7 +1085,7 @@ function ModalModificadores({ producto, onAceptar, onCerrar }) {
   const aceptar = () => {
     const falta = grupos.find((g) => g.obligatorio && !elegidos.some((m) => m.grupo_id === g.id));
     if (falta) return ui.aviso(`Elige una opción de "${falta.nombre}"`, 'error');
-    onAceptar(elegidos, notas || null);
+    onAceptar(elegidos, notas || null, notasRapidas);
   };
 
   const extra = elegidos.reduce((s, m) => s + m.precio, 0);
@@ -1011,6 +1097,9 @@ function ModalModificadores({ producto, onAceptar, onCerrar }) {
         <button className="btn" onClick={onCerrar}>Cancelar</button>
         <button className="btn btn-primario" onClick={aceptar}>Añadir</button>
       </>}>
+      <p className={`ficha-alergenos ${producto.alergenos?.length ? '' : 'sin-declarar'}`}>
+        Alérgenos: <b>{textoAlergenos(producto)}</b>
+      </p>
       {grupos.map((g) => (
         <div key={g.id} className="grupo-mods">
           <h3>{g.nombre} {g.obligatorio ? <span className="etiqueta">obligatorio</span> : null} {!g.multiple && <span className="etiqueta suave">elige uno</span>}</h3>
@@ -1024,9 +1113,25 @@ function ModalModificadores({ producto, onAceptar, onCerrar }) {
         </div>
       ))}
       <div className="grupo-mods">
+        <h3>Notas rápidas</h3>
+        <div className="chips">
+          {NOTAS_RAPIDAS_DEF.map((n) => {
+            const activa = notasRapidas.includes(n.codigo);
+            return (
+              <button key={n.codigo} className={`chip ${activa ? 'activo' : ''} ${n.codigo === 'alergia' || n.codigo === 'sin_gluten' ? 'chip-alergia' : ''}`}
+                aria-pressed={activa}
+                onClick={() => setNotasRapidas(activa ? notasRapidas.filter((c) => c !== n.codigo) : [...notasRapidas, n.codigo])}>
+                {n.nombre}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {conflicto && <div className="menu-error" role="alert">⚠ Aviso de alergia: {conflicto.mensaje}. Al enviar habrá que confirmarlo y quedará registrado.</div>}
+      <div className="grupo-mods">
         <h3>Nota para cocina</h3>
         <input className="campo" value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Opcional" />
-        <div className="chips">{NOTAS_RAPIDAS.map((n) => <button key={n} className="chip" onClick={() => setNotas(notas ? `${notas}, ${n}` : n)}>{n}</button>)}</div>
+        <div className="chips">{['Para llevar', 'Templado', 'Rápido'].map((n) => <button key={n} className="chip" onClick={() => setNotas(notas ? `${notas}, ${n}` : n)}>{n}</button>)}</div>
       </div>
     </Modal>
   );

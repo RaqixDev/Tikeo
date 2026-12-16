@@ -149,6 +149,35 @@ El pedido completo:
 
 `precio_unitario` ya incluye los suplementos de los modificadores.
 
+### Alérgenos y notas rápidas (0.3b)
+
+- Producto: `alergenos` (lista de códigos de los 14 UE: `gluten`, `crustaceos`,
+  `huevo`, `pescado`, `cacahuete`, `soja`, `leche`, `frutos_cascara`, `apio`,
+  `mostaza`, `sesamo`, `sulfitos`, `altramuz`, `moluscos`) y
+  `alergenos_declarados` (0 = sin declarar, no afirmar «sin alérgenos»;
+  1 con lista vacía = revisado, sin alérgenos). Se guardan con el CRUD de
+  productos (`PUT /api/productos/:id` con `alergenos` y/o
+  `alergenos_declarados`); marcar alguno implica declarado y el cambio queda
+  auditado (`alergenos_producto`).
+- Línea: copia (`snapshot`) de `alergenos`/`alergenos_declarados` del plato al
+  pedirlo (también en elecciones de menú) y `notas_rapidas` (códigos:
+  `sin_sal`, `poco_hecho`, `muy_hecho`, `sin_gluten`, `alergia`,
+  `para_compartir`, `marchar_ya`). Se aceptan en `POST /api/pedidos/:id/lineas`,
+  en cada elección de `POST /api/pedidos/:id/menus` y se editan en líneas
+  pendientes con `PATCH /api/pedidos/:id/lineas/:linea` (`notas_rapidas`).
+- Aviso al enviar/marchar: si una línea pendiente lleva nota `sin_gluten` o
+  `alergia` (también por nota libre o modificador «Sin gluten») y el plato
+  declara ese alérgeno, `POST .../enviar` y `POST .../marchar` responden
+  **409** con `{ alergia: true, conflictos: [{ linea_id, nombre, alergenos,
+  mensaje }] }` y no envían nada. Reintentando con `confirmar_alergia: true`
+  se envía y queda quién confirmó en la línea
+  (`alergia_confirmada_por`/`alergia_confirmada_en`) y en auditoría
+  (`alergia_confirmada`). Cambiar un plato ya enviado
+  (`POST .../lineas/:linea/cambio`) reavisa igual contra el plato nuevo.
+- Cocina: cada línea trae `notas_rapidas`, `alergenos` y `alergia` (bool); la
+  agrupación de iguales nunca mezcla una línea con alergia con otra sin ella.
+  La comanda impresa destaca `*** SIN GLUTEN ***` / `*** ALERGIA ***`.
+
 ### Concurrencia
 
 Cada cambio incrementa `version`. Las operaciones delicadas (`PATCH /pedidos/:id`, `cobrar`) aceptan `version`:

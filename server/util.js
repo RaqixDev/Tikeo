@@ -19,10 +19,11 @@ function nuevoToken() {
 }
 
 class ErrorApi extends Error {
-  constructor(estado, mensaje, codigo) {
+  constructor(estado, mensaje, codigo, detalles) {
     super(mensaje);
     this.estado = estado;
     this.codigo = codigo;
+    if (detalles) this.detalles = detalles;
   }
 }
 
@@ -31,7 +32,7 @@ const err = {
   noAutorizado: (m = 'Sesión no válida') => new ErrorApi(401, m, 'no_autorizado'),
   prohibido: (m = 'No tienes permiso para esta acción') => new ErrorApi(403, m, 'prohibido'),
   noEncontrado: (m = 'No encontrado') => new ErrorApi(404, m, 'no_encontrado'),
-  conflicto: (m) => new ErrorApi(409, m, 'conflicto'),
+  conflicto: (m, detalles) => new ErrorApi(409, m, 'conflicto', detalles),
   demasiadosIntentos: (m) => new ErrorApi(429, m, 'demasiados_intentos'),
 };
 

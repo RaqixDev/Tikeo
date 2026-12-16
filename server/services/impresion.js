@@ -4,6 +4,7 @@
 //  - 'ninguna': no imprime; el texto sigue disponible para vista previa.
 const net = require('node:net');
 const { ETIQUETAS_TIEMPO } = require('../util');
+const { NOMBRE_NOTA, NOMBRE_ALERGENO, esNotaAlergia } = require('../alergenos');
 
 const euros = (c) => (c / 100).toFixed(2).replace('.', ',');
 
@@ -120,7 +121,7 @@ function agruparLineas(lineas) {
     if (l.estado === 'anulado') continue;
     const clave = l.menu_instancia
       ? `menu|${l.menu_instancia}|${l.id}`
-      : [l.producto_id, l.nombre, l.precio_unitario, JSON.stringify(l.modificadores), l.notas || ''].join('|');
+      : [l.producto_id, l.nombre, l.precio_unitario, JSON.stringify(l.modificadores), l.notas || '', JSON.stringify(l.notas_rapidas || [])].join('|');
     const prev = mapa.get(clave);
     if (prev) prev.cantidad += l.cantidad;
     else mapa.set(clave, { ...l });
@@ -152,7 +153,7 @@ function itemsTicket(lineas) {
       else item.elecciones.push(l);
       continue;
     }
-    const clave = [l.producto_id, l.nombre, l.precio_unitario, JSON.stringify(l.modificadores), l.notas || ''].join('|');
+    const clave = [l.producto_id, l.nombre, l.precio_unitario, JSON.stringify(l.modificadores), l.notas || '', JSON.stringify(l.notas_rapidas || [])].join('|');
     const prev = normales.get(clave);
     if (prev) prev.linea.cantidad += l.cantidad;
     else {
@@ -176,6 +177,25 @@ function itemsTicket(lineas) {
       elecciones: [...item.elecciones].sort((a, b) => (a.tiempo ?? 1) - (b.tiempo ?? 1) || a.id - b.id),
     }];
   });
+}
+
+// Notas de una línea para papel: la de alergia en grande e imposible de
+// confundir con una nota normal; el resto de notas rápidas como nota.
+function lineasNotasPapel(l) {
+  const r = [];
+  const rapidas = l.notas_rapidas || [];
+  if (esNotaAlergia(l)) {
+    const que = rapidas.includes('sin_gluten') && !rapidas.includes('alergia')
+      ? 'SIN GLUTEN' : 'ALERGIA';
+    const declara = (l.alergenos || []).map((c) => NOMBRE_ALERGENO[c] || c).join(', ');
+    r.push(`     *** ${que} ***${declara ? ` (declara: ${declara})` : ''}`);
+  }
+  for (const c of rapidas) {
+    if (c === 'alergia' || c === 'sin_gluten') continue; // ya va en grande
+    r.push(`     ! ${NOMBRE_NOTA[c] || c}`);
+  }
+  if (l.notas) r.push(`     ! ${l.notas}`);
+  return r;
 }
 
 // Comanda agrupada por tiempo (bebidas, 1º, 2º, postre), con el tiempo en
@@ -206,7 +226,7 @@ function textoComanda(pedido, lineas, impresora, ancho = 42, { marcha = false } 
       const marcaMenu = l.menu_instancia && !l.menu_es_base ? ' (Menú)' : '';
       r.push(`${cantidadTxt(l.cantidad).padStart(2)} x ${l.nombre}${marcaMenu}`);
       for (const m of l.modificadores) r.push(`     > ${m.nombre}`);
-      if (l.notas) r.push(`     ! ${l.notas}`);
+      r.push(...lineasNotasPapel(l));
     }
   });
   r.push(sep(ancho, '='));
@@ -230,7 +250,7 @@ function textoCambio(pedido, cambio, impresora, ancho = 42) {
   r.push(`SALE:  ${cantidadTxt(cambio.cantidad)} x ${cambio.anterior.nombre}`);
   r.push(`ENTRA: ${cantidadTxt(cambio.cantidad)} x ${cambio.nuevo.nombre}${cambio.es_menu ? ' (Menú)' : ''}`);
   for (const m of cambio.nuevo.modificadores || []) r.push(`     > ${m.nombre}`);
-  if (cambio.nuevo.notas) r.push(`     ! ${cambio.nuevo.notas}`);
+  r.push(...lineasNotasPapel(cambio.nuevo));
   if (cambio.estado_anterior === 'listo')
     r.push('OJO: el plato anterior ya estaba LISTO');
   r.push(sep(ancho, '='));

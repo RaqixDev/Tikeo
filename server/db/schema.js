@@ -410,6 +410,25 @@ const MIGRACIONES = [
       CREATE INDEX idx_lineas_cambio ON lineas_pedido(cambio_en);
     `,
   },
+  {
+    version: 8,
+    nombre: 'alérgenos y notas rápidas',
+    // Alérgenos UE por producto: alergenos_declarados distingue «revisado,
+    // sin alérgenos» (1 con lista vacía) de «sin declarar» (0). La línea
+    // guarda copia de los alérgenos del plato al pedirlo y sus notas
+    // rápidas; si un aviso de alergia se confirma en servicio queda quién
+    // y cuándo en la propia línea, además de en auditoría.
+    sql: `
+      ALTER TABLE productos ADD COLUMN alergenos_declarados INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE productos ADD COLUMN alergenos_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE lineas_pedido ADD COLUMN alergenos_declarados INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE lineas_pedido ADD COLUMN alergenos_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE lineas_pedido ADD COLUMN notas_rapidas_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE lineas_pedido ADD COLUMN alergia_confirmada_por INTEGER
+        REFERENCES usuarios(id) ON DELETE SET NULL;
+      ALTER TABLE lineas_pedido ADD COLUMN alergia_confirmada_en TEXT;
+    `,
+  },
 ];
 
 module.exports = { MIGRACIONES };

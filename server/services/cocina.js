@@ -4,6 +4,7 @@
 // Convive con la comanda impresa en papel: enviar/marchar sigue imprimiendo
 // igual que antes y, además, la línea aparece aquí hasta que se sirve.
 const { err, entero, ahora, NOMBRES_TIEMPO, ETIQUETAS_TIEMPO } = require('../util');
+const { decorarAlergenos, esNotaAlergia } = require('../alergenos');
 
 const ESTADOS_COCINA = ['pendiente', 'en_preparacion', 'listo', 'servido'];
 // Cuánto se sigue viendo en pantalla el aviso de una anulación.
@@ -39,6 +40,10 @@ function agruparLineasCocina(lineas) {
       l.nombre,
       (l.modificadores || []).map((m) => m.nombre),
       l.notas || '',
+      // Nunca mezclar una línea con nota de alergia con otra sin ella, ni
+      // notas rápidas distintas: cocina prepara cada una como se pidió.
+      l.notas_rapidas || [],
+      l.alergia ? 'alergia' : '',
       l.impresora_id ?? null,
       // Una unidad que entró por un cambio no se agrupa con las iguales
       // mientras dure el aviso: cocina tiene que ver qué plato cambió.
@@ -173,6 +178,10 @@ class ServicioCocina {
         cantidad: f.cantidad,
         modificadores: f.modificadores_json ? JSON.parse(f.modificadores_json) : [],
         notas: f.notas,
+        notas_rapidas: decorarAlergenos({ ...f }).notas_rapidas,
+        alergenos: decorarAlergenos({ ...f }).alergenos,
+        alergenos_declarados: f.alergenos_declarados || 0,
+        alergia: esNotaAlergia(decorarAlergenos({ ...f, modificadores: f.modificadores_json ? JSON.parse(f.modificadores_json) : [] })),
         tiempo: f.tiempo,
         tiempo_nombre: NOMBRES_TIEMPO[f.tiempo],
         tiempo_etiqueta: ETIQUETAS_TIEMPO[f.tiempo],
@@ -359,7 +368,7 @@ class ServicioCocina {
     this.notificar(resultado.pedido_id, { linea_id: lineaId, estado_cocina: destino });
     const { modificadores_json, ...linea } = resultado;
     return {
-      linea: { ...linea, modificadores: modificadores_json ? JSON.parse(modificadores_json) : [] },
+      linea: decorarAlergenos({ ...linea, modificadores: modificadores_json ? JSON.parse(modificadores_json) : [] }),
     };
   }
 
@@ -383,7 +392,7 @@ class ServicioCocina {
     return {
       actualizadas: resultados.length,
       estado_cocina: destino,
-      lineas: resultados.map(({ modificadores_json, ...linea }) => ({
+      lineas: resultados.map(({ modificadores_json, ...linea }) => decorarAlergenos({
         ...linea,
         modificadores: modificadores_json ? JSON.parse(modificadores_json) : [],
       })),

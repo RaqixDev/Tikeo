@@ -785,3 +785,16 @@ select.campo { appearance: auto; }
   .menu-resumen-fila .btn:last-child { grid-column: 2; justify-self: start; }
   .editor-grupo-nombre { width: 180px; }
 }
+
+/* ---------- Alérgenos y notas rápidas (0.3b) ---------- */
+.producto-alergenos { display: block; font-size: 12px; font-weight: 600; color: #ffd8a8; line-height: 1.25; }
+.producto-alergenos.sin-declarar { color: var(--suave); font-weight: 500; font-style: italic; }
+.ficha-alergenos { font-size: 16px; margin: 0 0 10px; color: #ffd8a8; }
+.ficha-alergenos.sin-declarar { color: var(--suave); font-style: italic; }
+.linea-alergia { color: #ffa8a8 !important; font-weight: 800; }
+.chip-alergia { border-color: rgba(229, 72, 77, .65); color: #ffa8a8; font-weight: 700; }
+.chip-alergia.activo { background: var(--peligro, #e03131); border-color: var(--peligro, #e03131); color: #fff; }
+.linea-notas-rapidas { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.menu-notas-rapidas { margin-top: 6px; }
+.kds-linea.kds-alergia { background: rgba(229, 72, 77, .16); box-shadow: inset 4px 0 0 var(--peligro, #e03131); }
+.kds-nombre .kds-alergia-nota { color: #ffa8a8; font-weight: 900; text-transform: uppercase; letter-spacing: .02em; }

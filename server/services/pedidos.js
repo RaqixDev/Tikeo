@@ -1,5 +1,6 @@
 const { err, entero, numero, texto, ahora, validarTiempo, NOMBRES_TIEMPO } = require('../util');
 const { textoTicket, textoComanda, textoCambio } = require('./impresion');
+const { validarNotasRapidas, decorarAlergenos, conflictoAlergia } = require('../alergenos');
 
 const ROLES = { camarero: 1, encargado: 2, admin: 3 };
 const tieneRol = (ctx, rol) => ROLES[ctx.usuario.rol] >= ROLES[rol];
@@ -52,7 +53,7 @@ class ServicioPedidos {
          LEFT JOIN usuarios u ON u.id = l.usuario_id WHERE l.pedido_id = ? ORDER BY l.tiempo, l.id`,
         id
       )
-      .map((l) => ({ ...l, modificadores: l.modificadores_json ? JSON.parse(l.modificadores_json) : [] }));
+      .map((l) => decorarAlergenos({ ...l, modificadores: l.modificadores_json ? JSON.parse(l.modificadores_json) : [] }));
     for (const l of p.lineas) delete l.modificadores_json;
     p.pagos = this.db.all('SELECT * FROM pagos WHERE pedido_id = ? ORDER BY id', id);
     p.pagado = p.pagos.reduce((s, x) => s + x.importe, 0);
@@ -197,6 +198,7 @@ class ServicioPedidos {
       for (const l of lineas) {
         const cantidad = numero(l.cantidad ?? 1, 'cantidad', { min: 0.001 });
         let nombre, precio, impuestoPct, productoId = null, impresoraId = null, mods = [], tiempoDefecto = 1;
+        let alergenosDeclarados = 0, alergenosJson = '[]';
         if (l.producto_id) {
           const prod = this.db.get(
             `SELECT p.*, i.porcentaje AS iva, f.impresora_id AS impresora_familia, f.tiempo_defecto AS tiempo_familia
@@ -213,6 +215,8 @@ class ServicioPedidos {
           impresoraId = prod.impresora_id ?? prod.impresora_familia ?? null;
           tiempoDefecto = prod.tiempo_familia ?? 1;
           mods = this.validarModificadores(prod.id, l.modificadores || []);
+          alergenosDeclarados = prod.alergenos_declarados || 0;
+          alergenosJson = prod.alergenos_json || '[]';
         } else {
           nombre = texto(l.nombre, 'nombre', { max: 80 });
           precio = entero(l.precio, 'precio', { min: 0 });
@@ -222,12 +226,15 @@ class ServicioPedidos {
         const tiempo = l.tiempo !== undefined ? validarTiempo(l.tiempo) : tiempoDefecto;
         this.db.run(
           `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct,
-             modificadores_json, notas, impresora_id, tiempo, usuario_id, dispositivo_id)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+             modificadores_json, notas, impresora_id, tiempo, usuario_id, dispositivo_id,
+             alergenos_declarados, alergenos_json, notas_rapidas_json)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           id, productoId, nombre, cantidad, precio, impuestoPct,
           mods.length ? JSON.stringify(mods) : null,
           texto(l.notas, 'notas', { opcional: true, max: 200 }),
-          impresoraId, tiempo, ctx.usuario.id, ctx.dispositivo_id
+          impresoraId, tiempo, ctx.usuario.id, ctx.dispositivo_id,
+          alergenosDeclarados, alergenosJson,
+          JSON.stringify(validarNotasRapidas(l.notas_rapidas))
         );
       }
       this.recalcular(id);
@@ -293,6 +300,12 @@ class ServicioPedidos {
       }
       if (datos.notas !== undefined)
         this.db.run('UPDATE lineas_pedido SET notas = ? WHERE id = ?', texto(datos.notas, 'notas', { opcional: true, max: 200 }), lineaId);
+      if (datos.notas_rapidas !== undefined) {
+        if (l.estado !== 'pendiente' || l.menu_es_base)
+          throw err.conflicto('La línea ya se envió a cocina: no se pueden cambiar sus notas rápidas');
+        this.db.run('UPDATE lineas_pedido SET notas_rapidas_json = ? WHERE id = ?',
+          JSON.stringify(validarNotasRapidas(datos.notas_rapidas)), lineaId);
+      }
       if (datos.precio !== undefined) {
         exigirRol(ctx, 'encargado', 'cambiar precios');
         this.db.run('UPDATE lineas_pedido SET precio_unitario = ? WHERE id = ?', entero(datos.precio, 'precio', { min: 0 }), lineaId);
@@ -442,6 +455,8 @@ class ServicioPedidos {
         tiempo: l.tiempo, estado: l.estado, estado_cocina: l.estado_cocina,
         menu_instancia: l.menu_instancia, menu_nombre: l.menu_nombre,
         menu_grupo_nombre: l.menu_grupo_nombre, notas: l.notas,
+        alergenos: decorarAlergenos({ ...l }).alergenos, alergenos_declarados: l.alergenos_declarados || 0,
+        notas_rapidas: decorarAlergenos({ ...l }).notas_rapidas,
         modificadores: l.modificadores_json ? JSON.parse(l.modificadores_json) : [],
       },
       estado_cocina: l.estado_cocina,
@@ -461,7 +476,7 @@ class ServicioPedidos {
         };
       const opciones = this.db.all(
         `SELECT mgp.producto_id, mgp.suplemento, mgp.orden, p.nombre, p.nombre_corto,
-                p.precio, p.disponible, p.activo, p.precio_libre, i.porcentaje AS impuesto_pct
+                p.precio, p.disponible, p.activo, p.precio_libre, p.alergenos_declarados, p.alergenos_json, i.porcentaje AS impuesto_pct
          FROM menu_grupo_productos mgp
          JOIN productos p ON p.id = mgp.producto_id
          LEFT JOIN impuestos i ON i.id = p.impuesto_id
@@ -481,6 +496,8 @@ class ServicioPedidos {
         activo: p.activo,
         precio_libre: 0,
         grupos_modificadores: [],
+        alergenos: decorarAlergenos({ ...p }).alergenos,
+        alergenos_declarados: p.alergenos_declarados || 0,
         actual: p.producto_id === l.producto_id,
       }));
       return {
@@ -517,6 +534,8 @@ class ServicioPedidos {
       grupos_modificadores: this.db.all(
         'SELECT grupo_id FROM producto_grupos_modificadores WHERE producto_id = ?', p.id
       ).map((r) => r.grupo_id),
+      alergenos: decorarAlergenos({ ...p }).alergenos,
+      alergenos_declarados: p.alergenos_declarados || 0,
       actual: p.id === l.producto_id,
     }));
     return {
@@ -595,6 +614,21 @@ class ServicioPedidos {
       const notas = datos?.notas !== undefined
         ? texto(datos.notas, 'notas', { opcional: true, max: 200 })
         : l.notas;
+      const notasRapidas = datos?.notas_rapidas !== undefined
+        ? validarNotasRapidas(datos.notas_rapidas)
+        : decorarAlergenos({ ...l }).notas_rapidas;
+      // El plato nuevo vuelve a comprobarse contra la nota de alergia de
+      // la línea: si declara el alérgeno, aviso y solo sigue confirmando.
+      const conflicto = conflictoAlergia({
+        nombre: prod.nombre_corto || prod.nombre, notas, notas_rapidas: notasRapidas,
+        modificadores: mods, alergenos_json: prod.alergenos_json || '[]',
+      });
+      const confirmarAlergia = datos?.confirmar_alergia === true || datos?.confirmar_alergias === true;
+      if (conflicto && !confirmarAlergia)
+        throw err.conflicto(
+          `Aviso de alergia: ${conflicto.mensaje}. Confirma para cambiarlo igualmente.`,
+          { alergia: true, conflictos: [conflicto] }
+        );
 
       // Si la línea trae varias unidades, se parte: queda el resto como
       // estaba y la unidad cambiada es una línea nueva (misma instancia de
@@ -607,12 +641,14 @@ class ServicioPedidos {
              modificadores_json, notas, impresora_id, estado, anulado_motivo, usuario_id, dispositivo_id,
              creado_en, enviado_en, tiempo, marchado_en, estado_cocina, preparando_en, listo_en, servido_en,
              anulado_en, menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento,
-             menu_grupo_id, cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior)
+             menu_grupo_id, cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior,
+             alergenos_declarados, alergenos_json, notas_rapidas_json, alergia_confirmada_por, alergia_confirmada_en)
            SELECT pedido_id, producto_id, nombre, ?, precio_unitario, impuesto_pct,
              modificadores_json, notas, impresora_id, estado, anulado_motivo, usuario_id, dispositivo_id,
              creado_en, enviado_en, tiempo, marchado_en, estado_cocina, preparando_en, listo_en, servido_en,
              anulado_en, menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento,
-             menu_grupo_id, cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior
+             menu_grupo_id, cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior,
+             alergenos_declarados, alergenos_json, notas_rapidas_json, alergia_confirmada_por, alergia_confirmada_en
            FROM lineas_pedido WHERE id = ?`,
           cantidadCambio, l.id
         ).id;
@@ -623,7 +659,9 @@ class ServicioPedidos {
            menu_grupo_id = ?, estado = 'enviado', estado_cocina = 'pendiente',
            enviado_en = ?, marchado_en = ?, preparando_en = NULL, listo_en = NULL, servido_en = NULL,
            anulado_motivo = NULL, anulado_en = NULL, usuario_id = ?, dispositivo_id = ?,
-           cambio_de_producto_id = ?, cambio_de_nombre = ?, cambio_en = ?, cambio_estado_anterior = ?
+           cambio_de_producto_id = ?, cambio_de_nombre = ?, cambio_en = ?, cambio_estado_anterior = ?,
+           alergenos_declarados = ?, alergenos_json = ?, notas_rapidas_json = ?,
+           alergia_confirmada_por = ?, alergia_confirmada_en = ?
          WHERE id = ?`,
         prod.id, prod.nombre_corto || prod.nombre, precioUnitario, prod.iva ?? 0,
         mods.length ? JSON.stringify(mods) : null, notas,
@@ -632,6 +670,8 @@ class ServicioPedidos {
         esMenu ? grupo.id : null,
         marca, marca, ctx.usuario.id, ctx.dispositivo_id,
         l.producto_id, l.nombre, marca, l.estado_cocina,
+        prod.alergenos_declarados || 0, prod.alergenos_json || '[]', JSON.stringify(notasRapidas),
+        conflicto ? ctx.usuario.id : null, conflicto ? marca : null,
         lineaNuevaId
       );
       this.recalcular(pedidoId);
@@ -662,7 +702,9 @@ class ServicioPedidos {
           precio_unitario: precioUnitario, suplemento: esMenu ? suplemento : 0,
           impuesto_pct: prod.iva ?? 0,
           impresora_id: prod.impresora_id ?? prod.impresora_familia ?? null,
-          modificadores: mods, notas,
+          modificadores: mods, notas, notas_rapidas: notasRapidas,
+          alergenos: decorarAlergenos({ ...prod }).alergenos,
+          alergenos_declarados: prod.alergenos_declarados || 0,
         },
         diferencia_importe: diferencia,
         total_antes: totalAntes,
@@ -686,6 +728,10 @@ class ServicioPedidos {
         total_antes: totalAntes,
         total_despues: totalDespues,
       });
+      if (conflicto)
+        this.auditar(ctx, 'alergia_confirmada', 'linea', lineaNuevaId, {
+          pedido_id: pedidoId, contexto: 'cambio_plato', conflictos: [conflicto],
+        });
       return cambio;
     });
 
@@ -756,7 +802,31 @@ class ServicioPedidos {
         : this.db.all("SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente' AND menu_es_base = 0", id);
       if (!pend.length) return { pedido: null, grupos: [], enviadasIds: [] };
       const ids = pend.map((x) => x.id);
+      // Aviso de alergia antes de enviar: nota «sin gluten»/«alergia» en
+      // un plato que declara ese alérgeno. Sin confirmar no se envía nada
+      // de este envío; confirmando queda quién lo confirmó, en la línea
+      // y en auditoría.
+      const lineasPend = this.db.all(
+        `SELECT * FROM lineas_pedido WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids
+      );
+      const conflictos = lineasPend.map((l) => conflictoAlergia(decorarAlergenos({ ...l }))).filter(Boolean);
+      const confirmarAlergia = opciones.confirmar_alergia === true || opciones.confirmar_alergias === true;
+      if (conflictos.length && !confirmarAlergia)
+        throw err.conflicto(
+          `Aviso de alergia: ${conflictos.map((c) => c.mensaje).join(' · ')}. Confirma para enviar igualmente.`,
+          { alergia: true, conflictos }
+        );
       const marca = ahora();
+      if (conflictos.length) {
+        for (const c of conflictos)
+          this.db.run(
+            'UPDATE lineas_pedido SET alergia_confirmada_por = ?, alergia_confirmada_en = ? WHERE id = ?',
+            ctx.usuario.id, marca, c.linea_id
+          );
+        this.auditar(ctx, 'alergia_confirmada', 'pedido', id, {
+          contexto: marcha ? 'marchar' : 'enviar', tiempos, conflictos,
+        });
+      }
       this.db.run(
         `UPDATE lineas_pedido SET estado = 'enviado', enviado_en = ?, marchado_en = ?,
            estado_cocina = CASE WHEN estado_cocina = 'servido' THEN 'pendiente' ELSE estado_cocina END,
@@ -808,7 +878,7 @@ class ServicioPedidos {
   // Si no hay nada pendiente de ese tiempo no imprime nada y lo dice claro.
   async marchar(id, datos, ctx) {
     const tiempo = validarTiempo(datos?.tiempo);
-    const r = await this.enviarCocina(id, ctx, { tiempo, marcha: true });
+    const r = await this.enviarCocina(id, ctx, { tiempo, marcha: true, confirmar_alergia: datos?.confirmar_alergia, confirmar_alergias: datos?.confirmar_alergias });
     return { ...r, tiempo, marchadas: r.enviadas };
   }
 
@@ -1046,12 +1116,14 @@ class ServicioPedidos {
              notas, impresora_id, tiempo, estado, estado_cocina, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en,
              preparando_en, listo_en, servido_en, anulado_en,
              menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
-             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior)
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior,
+             alergenos_declarados, alergenos_json, notas_rapidas_json, alergia_confirmada_por, alergia_confirmada_en)
            SELECT ?, producto_id, nombre, ?, precio_unitario, impuesto_pct, modificadores_json, notas, impresora_id, tiempo, estado,
              estado_cocina, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en,
              preparando_en, listo_en, servido_en, anulado_en,
              menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
-             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior,
+             alergenos_declarados, alergenos_json, notas_rapidas_json, alergia_confirmada_por, alergia_confirmada_en
            FROM lineas_pedido WHERE id = ?`,
           nuevoId, cant, l.id
         );
@@ -1129,10 +1201,12 @@ class ServicioPedidos {
         `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
            notas, tiempo, estado, estado_cocina, usuario_id, dispositivo_id, enviado_en, marchado_en, servido_en,
            menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
-             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior)
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior,
+             alergenos_declarados, alergenos_json, notas_rapidas_json, alergia_confirmada_por, alergia_confirmada_en)
          SELECT ?, producto_id, nombre, -cantidad, precio_unitario, impuesto_pct, modificadores_json, notas, tiempo, 'enviado', 'servido', ?, ?, enviado_en, marchado_en, servido_en,
            menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
-             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior,
+           alergenos_declarados, alergenos_json, notas_rapidas_json, alergia_confirmada_por, alergia_confirmada_en
          FROM lineas_pedido WHERE pedido_id = ? AND estado != 'anulado'`,
         nid, ctx.usuario.id, ctx.dispositivo_id, id
       );

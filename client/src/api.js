@@ -9,10 +9,11 @@ export const getSesion = () => sesion;
 export const onSesionCaducada = (fn) => (alCaducar = fn);
 
 export class ErrorApi extends Error {
-  constructor(estado, mensaje, codigo) {
+  constructor(estado, mensaje, codigo, datos) {
     super(mensaje);
     this.estado = estado;
     this.codigo = codigo;
+    this.datos = datos || {};
   }
 }
 
@@ -36,7 +37,7 @@ export async function api(metodo, ruta, cuerpo) {
       cerrarSesionLocal();
       alCaducar();
     }
-    throw new ErrorApi(r.status, datos.error || `Error ${r.status}`, datos.codigo);
+    throw new ErrorApi(r.status, datos.error || `Error ${r.status}`, datos.codigo, datos);
   }
   return datos;
 }
@@ -57,7 +58,7 @@ export async function descargar(ruta, nombre) {
   }
   if (!r.ok) {
     const datos = await r.json().catch(() => ({}));
-    throw new ErrorApi(r.status, datos.error || `Error ${r.status}`, datos.codigo);
+    throw new ErrorApi(r.status, datos.error || `Error ${r.status}`, datos.codigo, datos);
   }
   const url = URL.createObjectURL(await r.blob());
   const a = document.createElement('a');

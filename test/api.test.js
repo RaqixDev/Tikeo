@@ -372,7 +372,7 @@ test('migración v3 sobre una base v2', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
       assert.equal(db.get('SELECT tiempo_defecto FROM familias WHERE id = 1').tiempo_defecto, 1);
       const linea = db.get('SELECT tiempo, marchado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 1);
@@ -851,7 +851,7 @@ test('migración v4 sobre una base v3', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
       const linea = db.get('SELECT tiempo, estado_cocina, preparando_en, listo_en, servido_en, anulado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 2);
       assert.equal(linea.estado_cocina, 'pendiente');
@@ -1085,7 +1085,7 @@ test('migración v5 sobre una base v4', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
       const columnas = db.all('PRAGMA table_info(trabajos_impresion)').map((c) => c.name);
       for (const col of ['impresora_id', 'impresora_nombre', 'tipo_impresora', 'direccion', 'ancho_caracteres',
         'tipo', 'pedido_id', 'texto', 'estado', 'intentos', 'ultimo_error', 'creado_en',
@@ -1143,7 +1143,7 @@ test('copias: listar con resumen, permisos y copia manual auditada', async () =>
     assert.equal(creada.estado, 200);
     assert.match(creada.datos.nombre, /^tikeo-.*\.db$/);
     assert.equal(creada.datos.resumen.negocio, 'Mi Restaurante');
-    assert.equal(creada.datos.resumen.version_esquema, 7);
+    assert.equal(creada.datos.resumen.version_esquema, 8);
     assert.ok(creada.datos.resumen.productos > 20);
     assert.ok(creada.datos.resumen.mesas > 0);
 
@@ -1299,8 +1299,8 @@ test('estado del sistema, logs sin secretos y diagnóstico', async () => {
     assert.equal(estado.estado, 200);
     assert.equal(estado.datos.version_api, 1);
     assert.ok(estado.datos.version_app);
-    assert.equal(estado.datos.version_esquema, 7);
-    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5, 6, 7]);
+    assert.equal(estado.datos.version_esquema, 8);
+    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5, 6, 7, 8]);
     assert.ok(estado.datos.tamano_db_bytes > 0);
     assert.ok(estado.datos.ultimo_backup.nombre.endsWith('.db'));
     assert.ok(estado.datos.ultimo_backup.antiguedad_horas < 1);
@@ -2078,7 +2078,7 @@ test('migración v6 sobre una base v5', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
       const tablas = db.all("SELECT name FROM sqlite_master WHERE type = 'table'").map((t) => t.name);
       for (const tabla of ['menus', 'menu_grupos', 'menu_grupo_productos'])
         assert.ok(tablas.includes(tabla), `falta la tabla ${tabla}`);
@@ -2502,4 +2502,199 @@ test('autoactualización: descarga sola, instala solo a petición y con copia pr
   assert.equal(dev.estado().fase, 'desactivada');
   assert.equal(comprobaciones, 1, 'en desarrollo no debe llamar a checkForUpdates');
   dev.detener();
+});
+
+// ---------- 0.3b: alérgenos y notas rápidas ----------
+
+test('alérgenos: demo declarados, sin declarar no afirma, CRUD auditado', async () => {
+  const cat = (await api('GET', '/catalogo')).datos;
+  const croquetas = cat.productos.find((p) => p.nombre === 'Croquetas caseras');
+  assert.equal(croquetas.alergenos_declarados, 1);
+  assert.deepEqual(croquetas.alergenos, ['gluten', 'huevo', 'leche']);
+  const agua = cat.productos.find((p) => p.nombre === 'Agua 50cl');
+  assert.equal(agua.alergenos_declarados, 1);
+  assert.deepEqual(agua.alergenos, []);
+  // Producto nuevo sin revisar: sin declarar, lista vacía.
+  const fam = cat.familias[0];
+  const nuevo = (await api('POST', '/productos', {
+    nombre: 'Plato prueba alérgenos', familia_id: fam.id, precio: 500, orden: 99,
+  })).datos;
+  assert.equal(nuevo.alergenos_declarados, 0);
+  assert.deepEqual(nuevo.alergenos, []);
+  // Marcar alérgenos implica declarado y queda auditado quién.
+  let r = await api('PUT', `/productos/${nuevo.id}`, { alergenos: ['soja', 'sesamo'] });
+  assert.equal(r.datos.alergenos_declarados, 1);
+  assert.deepEqual(r.datos.alergenos, ['soja', 'sesamo']);
+  // Alérgeno inventado: 400.
+  assert.equal((await api('PUT', `/productos/${nuevo.id}`, { alergenos: ['polen'] })).estado, 400);
+  // Quitar la declaración vuelve a «sin declarar» y limpia la lista.
+  r = await api('PUT', `/productos/${nuevo.id}`, { alergenos_declarados: 0, alergenos: [] });
+  assert.equal(r.datos.alergenos_declarados, 0);
+  assert.deepEqual(r.datos.alergenos, []);
+  const aud = srv.db.all(
+    "SELECT accion, detalle FROM auditoria WHERE accion = 'alergenos_producto' AND entidad_id = ? ORDER BY id",
+    nuevo.id
+  );
+  assert.equal(aud.length, 2);
+  assert.match(aud[0].detalle, /soja/);
+  await api('DELETE', `/productos/${nuevo.id}`);
+});
+
+test('alérgenos: aviso al enviar sin gluten, confirmación registrada y KDS no mezcla', async () => {
+  const cat = (await api('GET', '/catalogo')).datos;
+  const croquetas = cat.productos.find((p) => p.nombre === 'Croquetas caseras');
+  const mesa = (await api('GET', '/sala')).datos.zonas[0].mesas[5];
+  const p = (await api('POST', '/pedidos', { mesa_id: mesa.id, comensales: 2 }, tokenCamarero)).datos;
+  // Dos croquetas iguales: una con nota sin gluten y otra sin ella.
+  let r = await api('POST', `/pedidos/${p.id}/lineas`, {
+    lineas: [
+      { producto_id: croquetas.id, cantidad: 1 },
+      { producto_id: croquetas.id, cantidad: 1, notas_rapidas: ['sin_gluten'] },
+    ],
+  }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  const conNota = r.datos.lineas.find((l) => (l.notas_rapidas || []).includes('sin_gluten'));
+  assert.deepEqual(conNota.alergenos, ['gluten', 'huevo', 'leche'], 'la línea guarda copia de alérgenos');
+  // Nota rápida inventada: 400.
+  assert.equal((await api('PATCH', `/pedidos/${p.id}/lineas/${conNota.id}`, { notas_rapidas: ['sin_aire'] }, tokenCamarero)).estado, 400);
+  // Enviar sin confirmar: 409 con aviso y no se envía nada.
+  r = await api('POST', `/pedidos/${p.id}/enviar`, {}, tokenCamarero);
+  assert.equal(r.estado, 409);
+  assert.equal(r.datos.alergia, true);
+  assert.match(r.datos.error, /declara gluten/);
+  assert.equal((await api('GET', `/pedidos/${p.id}`)).datos.lineas.every((l) => l.estado === 'pendiente'), true);
+  // Confirmando se envía y queda quién confirmó, en línea y auditoría.
+  r = await api('POST', `/pedidos/${p.id}/enviar`, { confirmar_alergia: true }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  const enviada = r.datos.pedido.lineas.find((l) => l.id === conNota.id);
+  assert.ok(enviada.alergia_confirmada_por, 'confirmación en la línea');
+  assert.ok(enviada.alergia_confirmada_en);
+  const aud = srv.db.get(
+    "SELECT * FROM auditoria WHERE accion = 'alergia_confirmada' AND entidad_id = ? ORDER BY id DESC LIMIT 1", p.id
+  );
+  assert.ok(aud, 'confirmación auditada');
+  // KDS: las dos croquetas NO se agrupan (una lleva alergia).
+  const cocina = (await api('GET', '/cocina')).datos;
+  const tarjeta = cocina.comandas.find((t) => t.pedido_id === p.id);
+  assert.ok(tarjeta);
+  const grupos = tarjeta.secciones.flatMap((sec) => sec.grupos).filter((g) => g.nombre === 'Croquetas caseras');
+  assert.equal(grupos.length, 2, 'alergia y sin alergia en filas separadas');
+  assert.equal(grupos.filter((g) => g.alergia).length, 1);
+  assert.ok(grupos.every((g) => g.cantidad === 1));
+  // Comanda impresa (reimpresión): alergia en grande.
+  r = await api('POST', `/pedidos/${p.id}/reimprimir-comanda`, {});
+  const textos = r.datos.comandas.map((c) => c.texto).join('\n');
+  assert.match(textos, /\*\*\* SIN GLUTEN \*\*\*/);
+});
+
+test('alérgenos: cambiar un plato enviado reavisa contra la nota de la línea', async () => {
+  const cat = (await api('GET', '/catalogo')).datos;
+  const flan = cat.productos.find((p) => p.nombre === 'Flan casero'); // leche, huevo
+  const tarta = cat.productos.find((p) => p.nombre === 'Tarta de queso'); // gluten, leche, huevo
+  const helado = cat.productos.find((p) => p.nombre === 'Helado'); // leche
+  const mesa = (await api('GET', '/sala')).datos.zonas[0].mesas[6];
+  const p = (await api('POST', '/pedidos', { mesa_id: mesa.id, comensales: 1 }, tokenCamarero)).datos;
+  let r = await api('POST', `/pedidos/${p.id}/lineas`, {
+    lineas: [{ producto_id: flan.id, cantidad: 1, notas_rapidas: ['sin_gluten'] }],
+  }, tokenCamarero);
+  const linea = r.datos.lineas[0];
+  // Flan no declara gluten: se envía sin aviso.
+  r = await api('POST', `/pedidos/${p.id}/enviar`, {}, tokenCamarero);
+  assert.equal(r.estado, 200);
+  // Cambiar a tarta (declara gluten) sin confirmar: 409 y no cambia.
+  r = await api('POST', `/pedidos/${p.id}/lineas/${linea.id}/cambio`, { producto_id: tarta.id }, tokenCamarero);
+  assert.equal(r.estado, 409);
+  assert.equal(r.datos.alergia, true);
+  assert.equal((await api('GET', `/pedidos/${p.id}`)).datos.lineas[0].nombre, 'Flan casero');
+  // Confirmando cambia, con copia de alérgenos del plato nuevo.
+  r = await api('POST', `/pedidos/${p.id}/lineas/${linea.id}/cambio`,
+    { producto_id: tarta.id, confirmar_alergia: true }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  const nueva = r.datos.pedido.lineas.find((l) => l.id === r.datos.cambio.linea_id);
+  assert.deepEqual(nueva.alergenos, ['gluten', 'huevo', 'leche']);
+  assert.ok(nueva.alergia_confirmada_por);
+  // Cambiar a helado (sin gluten) no necesita confirmación.
+  r = await api('POST', `/pedidos/${p.id}/lineas/${nueva.id}/cambio`, { producto_id: helado.id }, tokenCamarero);
+  assert.equal(r.estado, 200);
+});
+
+test('alérgenos: menú ×4 con alergia en un solo comensal', async () => {
+  const menus = (await api('GET', '/menus')).datos;
+  const menu = menus.find((m) => m.nombre === 'Menú del día');
+  assert.ok(menu);
+  const grupoPrimero = menu.grupos.find((g) => g.tiempo === 1);
+  const croquetas = grupoPrimero.productos.find((x) => x.nombre === 'Croquetas caseras');
+  assert.deepEqual(croquetas.alergenos, ['gluten', 'huevo', 'leche'], 'el asistente ve alérgenos por plato');
+  const mesa = (await api('GET', '/sala')).datos.zonas[0].mesas[7];
+  const p = (await api('POST', '/pedidos', { mesa_id: mesa.id, comensales: 4 }, tokenCamarero)).datos;
+  const instancias = Array.from({ length: 4 }, (_, persona) => ({
+    elecciones: menu.grupos.map((g) => ({
+      grupo_id: g.id,
+      producto_id: g.id === grupoPrimero.id ? croquetas.producto_id : g.productos[0].producto_id,
+      ...(persona === 2 && g.id === grupoPrimero.id ? { notas_rapidas: ['alergia'] } : {}),
+    })),
+  }));
+  let r = await api('POST', `/pedidos/${p.id}/menus`, { menu_id: menu.id, instancias, forzar: true });
+  assert.equal(r.estado, 200);
+  const conAlergia = r.datos.lineas.filter((l) => (l.notas_rapidas || []).includes('alergia'));
+  assert.equal(conAlergia.length, 1, 'solo un comensal lleva la nota');
+  assert.deepEqual(conAlergia[0].alergenos, ['gluten', 'huevo', 'leche']);
+  // Enviar sin confirmar avisa por esa única elección.
+  r = await api('POST', `/pedidos/${p.id}/enviar`, {}, tokenCamarero);
+  assert.equal(r.estado, 409);
+  assert.equal(r.datos.conflictos.length, 1);
+  r = await api('POST', `/pedidos/${p.id}/enviar`, { confirmar_alergia: true }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  // KDS: 3 croquetas agrupadas y 1 con alergia aparte.
+  const cocina = (await api('GET', '/cocina')).datos;
+  const tarjeta = cocina.comandas.find((t) => t.pedido_id === p.id);
+  const grupos = tarjeta.secciones.flatMap((sec) => sec.grupos).filter((g) => g.nombre === 'Croquetas caseras');
+  assert.equal(grupos.length, 2);
+  assert.deepEqual(grupos.map((g) => g.cantidad).sort(), [1, 3]);
+});
+
+test('alérgenos: migración v8 y siembra demo sobre base existente sin pisar declaraciones', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRACIONES } = require('../server/db/schema');
+  const { abrirBaseDatos } = require('../server/db');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tikeo-alergenos-'));
+  const fichero = path.join(dir, 'tikeo.db');
+  try {
+    // Base v7 con carta demo y un plato ya declarado a mano por el encargado.
+    const cruda = new DatabaseSync(fichero);
+    cruda.exec('CREATE TABLE migraciones (version INTEGER PRIMARY KEY, nombre TEXT, aplicada_en TEXT)');
+    for (const m of MIGRACIONES.filter((x) => x.version <= 7)) {
+      cruda.exec(m.sql);
+      cruda.prepare('INSERT INTO migraciones (version, nombre) VALUES (?, ?)').run(m.version, m.nombre);
+    }
+    cruda.close();
+    let db = abrirBaseDatos(fichero); // siembra inicial (demo) sobre v7 migrada a v8
+    const croquetas = db.get("SELECT * FROM productos WHERE nombre = 'Croquetas caseras'");
+    assert.equal(croquetas.alergenos_declarados, 1, 'demo sembrada también al actualizar');
+    assert.deepEqual(JSON.parse(croquetas.alergenos_json), ['gluten', 'huevo', 'leche']);
+    // El encargado corrige un plato y quita la declaración de otro: al
+    // reabrir no se pisa ni resucita nada (marcador de una sola vez).
+    db.run("UPDATE productos SET alergenos_json = '[\"gluten\"]' WHERE nombre = 'Croquetas caseras'");
+    db.run("UPDATE productos SET alergenos_declarados = 0, alergenos_json = '[]' WHERE nombre = 'Calamares'");
+    db.close();
+    db = abrirBaseDatos(fichero);
+    assert.deepEqual(
+      JSON.parse(db.get("SELECT alergenos_json FROM productos WHERE nombre = 'Croquetas caseras'").alergenos_json),
+      ['gluten'], 'no pisa la declaración del encargado'
+    );
+    assert.equal(
+      db.get("SELECT alergenos_declarados FROM productos WHERE nombre = 'Calamares'").alergenos_declarados,
+      0, 'no resucita lo que el encargado dejó sin declarar'
+    );
+    assert.deepEqual(
+      db.all('SELECT version FROM migraciones ORDER BY version').map((x) => x.version),
+      [1, 2, 3, 4, 5, 6, 7, 8]
+    );
+    db.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

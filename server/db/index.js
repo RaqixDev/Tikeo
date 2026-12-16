@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { MIGRACIONES } = require('./schema');
-const { sembrarDatosIniciales, asegurarMenuDemo } = require('./seed');
+const { sembrarDatosIniciales, asegurarMenuDemo, asegurarAlergenosDemo } = require('./seed');
 
 // node:sqlite no acepta undefined ni booleanos como parámetros.
 function limpiar(params) {
@@ -123,7 +123,7 @@ function abrirBaseDatos(ficheroDb, { datosDemo = true } = {}) {
   // la carta demo, se siembra el menú del día de ejemplo una sola vez. Con
   // menús propios, sin productos demo o con la decisión ya tomada
   // (marcador), no se toca nada. Ver asegurarMenuDemo en seed.js.
-  else asegurarMenuDemo(db);
+  else { asegurarMenuDemo(db); asegurarAlergenosDemo(db); }
   return db;
 }
 

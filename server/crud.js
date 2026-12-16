@@ -1,6 +1,7 @@
 // CRUD genérico para las tablas de mantenimiento (catálogo, sala, configuración).
 const { err, entero, numero, texto, bool, hashPin, comprobarPin, validarTiempo } = require('./util');
 const { exigirRol } = require('./services/pedidos');
+const { validarAlergenos, decorarAlergenos, parseLista } = require('./alergenos');
 
 const T = {
   texto: (v, n) => texto(v, n, { max: 200 }),
@@ -39,14 +40,47 @@ const TABLAS = {
         if (!mapa.has(r.producto_id)) mapa.set(r.producto_id, []);
         mapa.get(r.producto_id).push(r.grupo_id);
       }
-      for (const f of filas) f.grupos_modificadores = mapa.get(f.id) || [];
+      for (const f of filas) { f.grupos_modificadores = mapa.get(f.id) || []; decorarAlergenos(f); }
       return filas;
     },
-    alGuardar: (db, id, datos) => {
-      if (!Array.isArray(datos.grupos_modificadores)) return;
-      db.run('DELETE FROM producto_grupos_modificadores WHERE producto_id = ?', id);
-      for (const g of datos.grupos_modificadores)
-        db.run('INSERT OR IGNORE INTO producto_grupos_modificadores (producto_id, grupo_id) VALUES (?,?)', id, entero(g, 'grupo'));
+    alGuardar: (db, id, datos, ctx) => {
+      if (Array.isArray(datos.grupos_modificadores)) {
+        db.run('DELETE FROM producto_grupos_modificadores WHERE producto_id = ?', id);
+        for (const g of datos.grupos_modificadores)
+          db.run('INSERT OR IGNORE INTO producto_grupos_modificadores (producto_id, grupo_id) VALUES (?,?)', id, entero(g, 'grupo'));
+      }
+      // Alérgenos: marcar alguno implica declarado; quitarlos todos con
+      // el interruptor en sí deja «declarado sin alérgenos», y con el
+      // interruptor en no vuelve a «sin declarar». Queda auditado quién
+      // marcó o quitó qué.
+      if (datos.alergenos !== undefined || datos.alergenos_declarados !== undefined) {
+        const antes = db.get('SELECT nombre, alergenos_declarados, alergenos_json FROM productos WHERE id = ?', id);
+        const alergenos = datos.alergenos !== undefined
+          ? validarAlergenos(datos.alergenos) : parseLista(antes.alergenos_json);
+        let declarados = datos.alergenos_declarados !== undefined
+          ? bool(datos.alergenos_declarados) : antes.alergenos_declarados;
+        if (alergenos.length) declarados = 1;
+        if (!declarados) {
+          // Sin declarar no se guarda lista: no afirmar lo que no se sabe.
+          db.run("UPDATE productos SET alergenos_declarados = 0, alergenos_json = '[]' WHERE id = ?", id);
+        } else {
+          db.run('UPDATE productos SET alergenos_declarados = 1, alergenos_json = ? WHERE id = ?',
+            JSON.stringify(alergenos), id);
+        }
+        const antesLista = parseLista(antes.alergenos_json);
+        const cambio = antes.alergenos_declarados !== declarados
+          || JSON.stringify(antesLista) !== JSON.stringify(declarados ? alergenos : []);
+        if (cambio && ctx)
+          db.run(
+            'INSERT INTO auditoria (usuario_id, dispositivo_id, accion, entidad, entidad_id, detalle) VALUES (?,?,?,?,?,?)',
+            ctx.usuario.id, ctx.dispositivo_id, 'alergenos_producto', 'producto', id,
+            JSON.stringify({
+              nombre: antes.nombre,
+              antes: { declarados: antes.alergenos_declarados, alergenos: antesLista },
+              despues: { declarados, alergenos: declarados ? alergenos : [] },
+            })
+          );
+      }
     },
   },
   grupos_modificadores: {
@@ -150,7 +184,7 @@ function montarCrud(router, { db, eventos }) {
           if (!claves.length) throw err.peticion('Sin datos');
           id = db.run(`INSERT INTO ${tabla} (${claves.join(', ')}) VALUES (${claves.map(() => '?').join(', ')})`, ...claves.map((c) => valores[c])).id;
         }
-        if (def.alGuardar) def.alGuardar(db, id, datos);
+        if (def.alGuardar) def.alGuardar(db, id, datos, ctx);
         if (def.alGuardar && tabla === 'productos')
           db.run("UPDATE productos SET actualizado_en = datetime('now','localtime') WHERE id = ?", id);
         return id;

@@ -12,6 +12,7 @@
 // ya pedido. El dinero vive en la base y los suplementos, así que totales,
 // desglose de IVA, caja e informes cuadran sin doble conteo.
 const crypto = require('node:crypto');
+const { validarNotasRapidas, decorarAlergenos } = require('../alergenos');
 const { err, entero, numero, texto, bool, ahora, validarTiempo } = require('../util');
 const { tieneRol, exigirRol } = require('./pedidos');
 
@@ -124,14 +125,14 @@ class ServicioMenus {
     for (const g of grupos) {
       g.productos = this.db.all(
         `SELECT mgp.producto_id, mgp.suplemento, mgp.orden,
-                p.nombre, p.nombre_corto, p.precio, p.disponible, p.activo,
+                p.nombre, p.nombre_corto, p.precio, p.disponible, p.activo, p.alergenos_declarados, p.alergenos_json,
                 i.porcentaje AS impuesto_pct
          FROM menu_grupo_productos mgp
          JOIN productos p ON p.id = mgp.producto_id
          LEFT JOIN impuestos i ON i.id = p.impuesto_id
          WHERE mgp.grupo_id = ? ORDER BY mgp.orden, p.nombre`,
         g.id
-      );
+      ).map((p) => decorarAlergenos(p));
     }
     return { ...menu, disponible_ahora: this.disponibleAhora(menu), grupos };
   }
@@ -374,6 +375,7 @@ class ServicioMenus {
           elegidas.push({
             grupo: g, prod, suplemento: relacion.suplemento,
             notas: texto(e.notas, 'notas', { opcional: true, max: 200 }),
+            notas_rapidas: validarNotasRapidas(e.notas_rapidas),
           });
         }
         return elegidas;
@@ -393,16 +395,18 @@ class ServicioMenus {
           pedidoId, menu.nombre, menu.precio, menu.impuesto_pct, marca, marca, marca,
           ctx.usuario.id, ctx.dispositivo_id, instancia, menu.id, menu.nombre
         );
-        for (const { grupo, prod, suplemento, notas } of elegidas)
+        for (const { grupo, prod, suplemento, notas, notas_rapidas } of elegidas)
           this.db.run(
             `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct,
                notas, impresora_id, tiempo, usuario_id, dispositivo_id,
-               menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_grupo_id, menu_es_base, suplemento)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)`,
+               menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_grupo_id, menu_es_base, suplemento,
+               alergenos_declarados, alergenos_json, notas_rapidas_json)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)`,
             pedidoId, prod.id, prod.nombre_corto || prod.nombre, 1, suplemento, prod.iva ?? 0,
             notas, prod.impresora_id ?? prod.impresora_familia ?? null, grupo.tiempo,
             ctx.usuario.id, ctx.dispositivo_id, instancia, menu.id, menu.nombre, grupo.nombre, grupo.id,
-            suplemento
+            suplemento, prod.alergenos_declarados || 0, prod.alergenos_json || '[]',
+            JSON.stringify(notas_rapidas || [])
           );
       });
       this.pedidos.recalcular(pedidoId);

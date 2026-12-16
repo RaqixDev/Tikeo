@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { get, post } from '../api';
 import { useUI } from '../componentes/ui';
 import { cantidad, duracion, useDatos, useEvento, useReloj } from '../util';
+import { NOMBRE_NOTA, nombresAlergenos } from '../alergenos';
 
 // Umbrales de aviso por antigüedad de la comanda, en minutos.
 const UMBRAL_AMBAR_MIN = 10;
@@ -299,7 +300,7 @@ export default function Cocina() {
                             key={idsDe(l).join('-')}
                             role="button"
                             tabIndex={l.anulada ? -1 : 0}
-                            className={`kds-linea estado-${l.anulada ? 'anulado' : l.estado_cocina} ${ocupado === claveDe(l) ? 'ocupada' : ''}`}
+                            className={`kds-linea estado-${l.anulada ? 'anulado' : l.estado_cocina} ${l.alergia ? 'kds-alergia' : ''} ${ocupado === claveDe(l) ? 'ocupada' : ''}`}
                             onClick={() => avanzarLinea(l)}
                             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); avanzarLinea(l); } }}
                             title={l.anulada ? 'Línea anulada' : `Tocar para pasar a ${ETIQUETA_ESTADO[SIGUIENTE[l.estado_cocina]] || ''}`}
@@ -315,7 +316,16 @@ export default function Cocina() {
                               {l.modificadores.length > 0 && (
                                 <small>{l.modificadores.map((m) => m.nombre).join(' · ')}</small>
                               )}
-                              {l.notas && <small className="kds-nota">📝 {l.notas}</small>}
+                              {l.alergia && (
+                                <small className="kds-alergia-nota">
+                                  ⚠ {(l.notas_rapidas || []).includes('sin_gluten') && !(l.notas_rapidas || []).includes('alergia') ? 'SIN GLUTEN' : 'ALERGIA'}
+                                  {l.alergenos?.length ? ` · declara ${nombresAlergenos(l.alergenos).join(', ')}` : ''}
+                                </small>
+                              )}
+                              {(l.notas_rapidas || []).filter((c) => c !== 'alergia' && c !== 'sin_gluten').length > 0 && (
+                                <small className="kds-nota">📝 {(l.notas_rapidas || []).filter((c) => c !== 'alergia' && c !== 'sin_gluten').map((c) => NOMBRE_NOTA[c] || c).join(' · ')}</small>
+                              )}
+                              {l.notas && <small className={l.alergia ? 'kds-alergia-nota' : 'kds-nota'}>📝 {l.notas}</small>}
                               {l.anulada && (
                                 <small className="kds-motivo">Anulada{l.anulado_motivo ? `: ${l.anulado_motivo}` : ''}</small>
                               )}
