@@ -255,21 +255,26 @@ class ServicioPedidos {
     return elegidos.map(({ id, nombre, precio }) => ({ id, nombre, precio }));
   }
 
-  // Solo las líneas pendientes (no enviadas a cocina) se modifican libremente.
-  // Las líneas de un menú son inseparables y su precio/tiempo son copia del
-  // menú pedido: cantidad, precio y tiempo no se pueden cambiar (para eso
-  // se elimina el menú entero antes de enviarlo y se vuelve a pedir). Las
-  // notas de una elección sí, mientras no se haya enviado.
+  // Cantidad y tiempo solo en líneas pendientes. El precio, en cambio, se
+  // puede cambiar en cualquier artículo de una cuenta abierta (precio
+  // libre por unidad): pendiente lo puede hacer el camarero; ya enviado a
+  // cocina exige encargado. En un menú, la base es el precio cerrado de
+  // esa instancia y cada elección su suplemento; ambos editables igual.
+  // Cuenta cobrada/cerrada: abierto() lo impide. Todo queda auditado y
+  // recalcular() rehace subtotal, descuento y total (IVA e informes salen
+  // de precio_unitario, así que cuadran con el nuevo precio).
   modificarLinea(lineaId, datos, ctx) {
     const l = this.db.get('SELECT * FROM lineas_pedido WHERE id = ?', lineaId);
     if (!l) throw err.noEncontrado('Línea no encontrada');
     this.db.tx(() => {
       this.abierto(l.pedido_id);
+      if (l.estado === 'anulado' && datos.precio !== undefined)
+        throw err.conflicto('La línea está anulada: no se le puede cambiar el precio');
       if (l.menu_instancia) {
         const cambia = (campo, valor) => datos[campo] !== undefined && Number(datos[campo]) !== valor;
-        if (cambia('cantidad', l.cantidad) || cambia('precio', l.precio_unitario) || cambia('tiempo', l.tiempo))
+        if (cambia('cantidad', l.cantidad) || cambia('tiempo', l.tiempo))
           throw err.conflicto(
-            'Las líneas de un menú no se pueden modificar: elimina el menú entero (antes de enviarlo) y vuelve a pedirlo'
+            'En un menú no se pueden cambiar cantidad ni tiempo: elimina el menú entero (antes de enviarlo) y vuelve a pedirlo'
           );
         if (datos.notas !== undefined && (l.menu_es_base || l.estado !== 'pendiente'))
           throw err.conflicto('Esa línea del menú ya se envió a cocina: no se pueden cambiar sus notas');
@@ -277,7 +282,7 @@ class ServicioPedidos {
       if (l.estado !== 'pendiente') {
         if (datos.tiempo !== undefined && validarTiempo(datos.tiempo) !== l.tiempo)
           throw err.conflicto('La línea ya se envió a cocina: no se puede cambiar su tiempo');
-        if (datos.cantidad !== undefined || datos.precio !== undefined)
+        if (datos.cantidad !== undefined)
           throw err.conflicto('La línea ya se envió a cocina: anúlala o añade una nueva');
       }
       if (datos.tiempo !== undefined)
@@ -294,9 +299,24 @@ class ServicioPedidos {
       if (datos.notas !== undefined)
         this.db.run('UPDATE lineas_pedido SET notas = ? WHERE id = ?', texto(datos.notas, 'notas', { opcional: true, max: 200 }), lineaId);
       if (datos.precio !== undefined) {
-        exigirRol(ctx, 'encargado', 'cambiar precios');
-        this.db.run('UPDATE lineas_pedido SET precio_unitario = ? WHERE id = ?', entero(datos.precio, 'precio', { min: 0 }), lineaId);
-        this.auditar(ctx, 'cambio_precio', 'linea', lineaId, { antes: l.precio_unitario, despues: datos.precio });
+        const precio = entero(datos.precio, 'precio', { min: 0 });
+        // ¿Ya salió algo de esta línea/menú a cocina? La base nunca se
+        // envía: manda si alguna elección de su instancia ya se envió.
+        const enviada = (l.estado === 'enviado' && !l.menu_es_base) || (l.menu_instancia && !!this.db.get(
+          'SELECT 1 FROM lineas_pedido WHERE menu_instancia = ? AND menu_es_base = 0 AND enviado_en IS NOT NULL', l.menu_instancia));
+        if (enviada) exigirRol(ctx, 'encargado', 'cambiar el precio de un artículo ya enviado a cocina');
+        if (precio !== l.precio_unitario) {
+          // Elección de menú: precio_unitario ES el suplemento, van juntos.
+          if (l.menu_instancia && !l.menu_es_base)
+            this.db.run('UPDATE lineas_pedido SET precio_unitario = ?, suplemento = ? WHERE id = ?', precio, precio, lineaId);
+          else
+            this.db.run('UPDATE lineas_pedido SET precio_unitario = ? WHERE id = ?', precio, lineaId);
+          this.auditar(ctx, 'cambio_precio', 'linea', lineaId, {
+            nombre: l.nombre, cantidad: l.cantidad, antes: l.precio_unitario, despues: precio,
+            estado: l.estado, menu_instancia: l.menu_instancia || null,
+            tipo: l.menu_es_base ? 'precio_cerrado_menu' : l.menu_instancia ? 'suplemento_menu' : 'articulo',
+          });
+        }
       }
       this.recalcular(l.pedido_id);
       this.comprobarPagado(l.pedido_id);
