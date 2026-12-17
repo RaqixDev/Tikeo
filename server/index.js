@@ -12,6 +12,7 @@ const { Impresion } = require('./services/impresion');
 const { ServicioPedidos, exigirRol } = require('./services/pedidos');
 const { ServicioMenus } = require('./services/menus');
 const { ServicioCaja } = require('./services/caja');
+const { ServicioInformes } = require('./services/informes');
 const { ServicioCocina } = require('./services/cocina');
 const { ColaImpresion } = require('./services/colaImpresion');
 const { ServicioSistema, RegistroLogs, aplicarRestauracionPendiente } = require('./services/sistema');
@@ -66,6 +67,7 @@ async function crearServidor({
   const pedidos = new ServicioPedidos(db, impresion, eventos, colaImpresion);
   const menus = new ServicioMenus(db, eventos, pedidos, { ahora: relojMenus || undefined });
   const caja = new ServicioCaja(db, impresion, eventos, pedidos);
+  const informes = new ServicioInformes(db, pedidos);
   const cocina = new ServicioCocina(db, eventos, pedidos);
   const sistema = new ServicioSistema(db, {
     ficheroDb, carpetaBackups, carpetaDatos: datos,
@@ -365,6 +367,21 @@ async function crearServidor({
     }));
   });
 
+  // ---------- Informes por fechas ----------
+  api.get('/informes/periodo', (req, res) => res.json(informes.informePeriodo(req.query, req.ctx)));
+  api.get('/informes/periodo/resumen.csv', (req, res) => {
+    const csv = informes.csvResumen(req.query, req.ctx);
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="${csv.nombre}"`);
+    res.send(csv.contenido);
+  });
+  api.get('/informes/periodo/tickets.csv', (req, res) => {
+    const csv = informes.csvTickets(req.query, req.ctx);
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="${csv.nombre}"`);
+    res.send(csv.contenido);
+  });
+
   // ---------- Configuración ----------
   api.get('/config', (req, res) => res.json(db.getConfig()));
   api.put('/config', (req, res) => {
@@ -461,7 +478,7 @@ async function crearServidor({
   eventos.conectar(httpServer, validarToken);
 
   const servidor = {
-    app, db, eventos, pedidos, menus, caja, cocina, colaImpresion, sistema, registro, puerto,
+    app, db, eventos, pedidos, menus, caja, informes, cocina, colaImpresion, sistema, registro, puerto,
     ips: ipsLocales,
     cerrar: () => new Promise((resolve) => {
       colaImpresion.cerrar();

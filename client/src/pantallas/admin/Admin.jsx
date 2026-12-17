@@ -5,6 +5,7 @@ import { useUI } from '../../componentes/ui';
 import { useDatos, euros, esAdmin } from '../../util';
 import Mantenimiento, { Campo, colorPunto, si } from './Mantenimiento';
 import MenusAdmin from './MenusAdmin';
+import Informes from './Informes';
 import EditorSala from './EditorSala';
 import { PanelImpresion } from '../Impresion';
 import { PanelSistema, PanelCopias } from '../Sistema';
@@ -34,6 +35,7 @@ export default function Admin() {
       ['terminales', 'Terminales y red', '📶'],
       ['copias', 'Copias de seguridad', '💾'],
     ] : []),
+    ['informes', 'Informes', '📊'],
     ['sistema', 'Estado del sistema', '🩺'],
     ['impresion', 'Cola de impresión', '🖨'],
     ['registro', 'Registro de acciones', '📋'],
@@ -59,6 +61,7 @@ export default function Admin() {
         {sec === 'empresa' && <Empresa />}
         {sec === 'terminales' && <Terminales />}
         {sec === 'copias' && <PanelCopias />}
+        {sec === 'informes' && <Informes />}
         {sec === 'sistema' && <PanelSistema />}
         {sec === 'impresion' && <PanelImpresion />}
         {sec === 'registro' && <Registro />}
@@ -367,7 +370,7 @@ function Registro() {
     cobro: 'Cobro', mover: 'Mover / juntar', rectificar: 'Devolución', abrir_cajon: 'Apertura de cajón', caja_entrada: 'Entrada de caja', caja_salida: 'Salida de caja',
     reimprimir_comanda: 'Reimpresión de comanda', impresion_reintentar: 'Reintento de impresión', impresion_cancelar: 'Cancelación de impresión',
     backup: 'Copia de seguridad', restaurar_preparada: 'Restauración preparada', restaurar_cancelada: 'Restauración cancelada',
-    menu_forzado: 'Menú forzado fuera de franja', cambio_plato: 'Cambio de plato',
+    menu_forzado: 'Menú forzado fuera de franja', cambio_plato: 'Cambio de plato', exportar_informe: 'Exportación de informe',
   };
   if (!filas) return <div className="cargando">Cargando…</div>;
   return (
