@@ -307,6 +307,27 @@ select.campo { appearance: auto; }
 .descuadre { text-align: center; font-weight: 700; font-size: 18px; margin-bottom: 10px; }
 .descuadre.ok { color: #8ce99a; } .descuadre.ko { color: #ffa8a8; }
 
+/* ---------- Informes por fechas ---------- */
+.informes { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.informes-exportar { display: flex; gap: 8px; flex-wrap: wrap; }
+.informes-periodo { display: flex; flex-direction: column; gap: 10px; }
+.informes-periodo .chips { margin-top: 0; }
+.informes-fechas { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+.informes-fechas label { display: flex; flex-direction: column; gap: 4px; color: var(--suave); font-size: 13px; }
+.informes-fechas input[type="date"] { min-height: 48px; padding: 8px 12px; font-size: 16px; border-radius: 8px; border: 1px solid var(--borde); background: var(--panel-2); color: var(--texto); }
+.informes-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.informes-kpi { display: flex; flex-direction: column; gap: 4px; }
+.informes-kpi span { color: var(--suave); font-size: 13px; }
+.informes-kpi b { font-size: 19px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.informes-kpi.grande b { font-size: 27px; }
+.informes-tablas { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; align-items: start; }
+.informes-tabla h3 { margin: 0 0 6px; }
+.informes-tabla .tabla th, .informes-tabla .tabla td { padding: 8px 10px; }
+.informes-tabla .tabla tbody tr { cursor: default; }
+.informes-tabla .tabla td.num, .informes-tabla .tabla th.num { white-space: nowrap; }
+.informes-tabla .tabla td:first-child { white-space: nowrap; }
+.informes-kpi.texto b { white-space: normal; font-size: 17px; }
+
 /* ---------- Gestión ---------- */
 .admin { display: grid; grid-template-columns: 230px 1fr; height: 100%; }
 .admin-menu { background: var(--panel); border-right: 1px solid var(--borde); padding: 10px; display: flex; flex-direction: column; gap: 4px; overflow: auto; }

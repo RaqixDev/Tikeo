@@ -2503,3 +2503,157 @@ test('autoactualización: descarga sola, instala solo a petición y con copia pr
   assert.equal(comprobaciones, 1, 'en desarrollo no debe llamar a checkForUpdates');
   dev.detener();
 });
+
+// ---------- Informes por fechas (0.3b) ----------
+
+test('informes por fechas: menú, suplemento, descuento, mixto y rectificativo cuadran al céntimo', async () => {
+  const srv2 = await crearServidor({ ficheroDb: ':memory:', puerto: 0, host: '127.0.0.1', log: () => {} });
+  const base2 = `http://127.0.0.1:${srv2.puerto}/api`;
+  const api2 = async (metodo, ruta, cuerpo, token) => {
+    const r = await fetch(base2 + ruta, {
+      method: metodo,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+    });
+    return { estado: r.status, datos: await r.json().catch(() => ({})) };
+  };
+  try {
+    const admin = (await api2('POST', '/auth/login', { pin: '1234' }, null)).datos.token;
+    const camarero = (await api2('POST', '/auth/login', { pin: '1111' }, null)).datos.token;
+    const cat = (await api2('GET', '/catalogo', null, admin)).datos;
+    const iva21 = cat.impuestos.find((i) => i.porcentaje === 21);
+    const iva10 = cat.impuestos.find((i) => i.porcentaje === 10);
+    const principales = cat.familias.find((f) => f.nombre === 'Principales');
+    const ensalada = cat.productos.find((p) => p.nombre === 'Ensalada mixta');
+    const croquetas = cat.productos.find((p) => p.nombre === 'Croquetas caseras');
+    const plato21 = (await api2('POST', '/productos', {
+      nombre: 'Plato informe IVA21', precio: 2000, familia_id: principales.id, impuesto_id: iva21.id,
+    }, admin)).datos;
+    const plato333 = (await api2('POST', '/productos', {
+      nombre: 'Plato informe 333', precio: 333, familia_id: principales.id, impuesto_id: iva10.id,
+    }, admin)).datos;
+    const menu = (await api2('POST', '/menus', {
+      nombre: 'Menú informe', precio: 1450, impuesto_pct: 10, dias: '1,2,3,4,5,6,7',
+      hora_desde: null, hora_hasta: null,
+      grupos: [
+        { nombre: 'Primero', tiempo: 1, obligatorio: true, productos: [{ producto_id: ensalada.id }] },
+        { nombre: 'Segundo', tiempo: 2, obligatorio: true, productos: [{ producto_id: plato21.id, suplemento: 200 }] },
+      ],
+    }, admin)).datos;
+    const grupo = (n) => menu.grupos.find((g) => g.nombre === n).id;
+    const efectivo = cat.metodos_pago.find((m) => m.tipo === 'efectivo');
+    const tarjeta = cat.metodos_pago.find((m) => m.tipo === 'tarjeta');
+    await api2('POST', '/caja/abrir', { fondo_inicial: 0 }, admin);
+
+    // Ticket A: menú 14,50 + suplemento 2,00 (IVA 21) + plato 3,33; 10% dto.
+    const a = (await api2('POST', '/pedidos', { nombre: 'Informe A', comensales: 2 }, camarero)).datos;
+    await api2('POST', `/pedidos/${a.id}/menus`, {
+      menu_id: menu.id,
+      elecciones: [
+        { grupo_id: grupo('Primero'), producto_id: ensalada.id },
+        { grupo_id: grupo('Segundo'), producto_id: plato21.id },
+      ],
+    }, camarero);
+    await api2('POST', `/pedidos/${a.id}/lineas`, { lineas: [{ producto_id: plato333.id }] }, camarero);
+    let r = await api2('PATCH', `/pedidos/${a.id}`, { descuento_pct: 10 }, admin);
+    assert.equal(r.datos.subtotal, 1983);
+    assert.equal(r.datos.descuento, 198);
+    assert.equal(r.datos.total, 1785);
+    r = await api2('POST', `/pedidos/${a.id}/cobrar`, {
+      pagos: [{ metodo_pago_id: tarjeta.id, importe: 1000 }, { metodo_pago_id: efectivo.id, importe: 785 }],
+    }, camarero);
+    assert.equal(r.estado, 200, JSON.stringify(r.datos));
+
+    // Ticket B cobrado y rectificado entero; ticket C fuera del periodo.
+    const b = (await api2('POST', '/pedidos', { nombre: 'Informe B' }, camarero)).datos;
+    await api2('POST', `/pedidos/${b.id}/lineas`, { lineas: [{ producto_id: croquetas.id }] }, camarero);
+    await api2('POST', `/pedidos/${b.id}/cobrar`, { pagos: [{ metodo_pago_id: efectivo.id }] }, camarero);
+    r = await api2('POST', `/pedidos/${b.id}/rectificar`, { motivo: 'informe' }, admin);
+    assert.equal(r.datos.pedido.total, -850);
+    const rectId = r.datos.pedido.id;
+    const c = (await api2('POST', '/pedidos', { nombre: 'Informe C' }, camarero)).datos;
+    await api2('POST', `/pedidos/${c.id}/lineas`, { lineas: [{ producto_id: croquetas.id, cantidad: 2 }] }, camarero);
+    await api2('POST', `/pedidos/${c.id}/cobrar`, { pagos: [{ metodo_pago_id: tarjeta.id }] }, camarero);
+
+    // Cuenta anulada con una línea enviada anulada antes.
+    const d = (await api2('POST', '/pedidos', { nombre: 'Informe D' }, camarero)).datos;
+    r = await api2('POST', `/pedidos/${d.id}/lineas`, {
+      lineas: [{ producto_id: croquetas.id }, { producto_id: ensalada.id }],
+    }, camarero);
+    await api2('POST', `/pedidos/${d.id}/enviar`, {}, camarero);
+    const lineaEnsalada = r.datos.lineas.find((l) => l.nombre === 'Ensalada mixta');
+    await api2('DELETE', `/pedidos/${d.id}/lineas/${lineaEnsalada.id}`, null, admin);
+    await api2('POST', `/pedidos/${d.id}/anular`, { motivo: 'informe' }, admin);
+
+    // Todo a noviembre de 2026 salvo el ticket C (octubre).
+    for (const id of [a.id, b.id, rectId, d.id])
+      srv2.db.run("UPDATE pedidos SET cerrado_en = '2026-11-15 14:00:00' WHERE id = ?", id);
+    srv2.db.run("UPDATE pedidos SET cerrado_en = '2026-10-31 14:00:00' WHERE id = ?", c.id);
+    srv2.db.run("UPDATE auditoria SET creado_en = '2026-11-15 13:00:00' WHERE accion = 'anular_linea'");
+
+    // Solo encargado/admin; fechas validadas.
+    assert.equal((await api2('GET', '/informes/periodo?desde=2026-11-01&hasta=2026-11-30', null, camarero)).estado, 403);
+    assert.equal((await api2('GET', '/informes/periodo?desde=2026-11-31&hasta=2026-11-30', null, admin)).estado, 400);
+    assert.equal((await api2('GET', '/informes/periodo?desde=2026-12-01&hasta=2026-11-30', null, admin)).estado, 400);
+
+    const inf = (await api2('GET', '/informes/periodo?desde=2026-11-01&hasta=2026-11-30', null, admin)).datos;
+    assert.equal(inf.tickets, 2);
+    assert.equal(inf.comensales, 2);
+    assert.equal(inf.ventas_brutas, 2833);
+    assert.equal(inf.descuentos, 198);
+    assert.deepEqual(inf.rectificativos, { n: 1, total: -850 });
+    assert.equal(inf.ventas_netas, 1785);
+    assert.equal(inf.ventas_brutas - inf.descuentos + inf.rectificativos.total, inf.ventas_netas);
+    assert.equal(inf.ticket_medio, 1318);
+    assert.deepEqual(inf.mixtos, { n: 1, total: 1785 });
+    assert.equal(inf.por_metodo.reduce((s, m) => s + m.total, 0), inf.ventas_netas);
+    assert.equal(inf.por_metodo.find((m) => m.tipo === 'tarjeta').total, 1000);
+    assert.equal(inf.por_metodo.find((m) => m.tipo === 'efectivo').total, 785);
+    // Descuento repartido por resto mayor: menú 1305, suplemento 180, plato 300.
+    assert.deepEqual(inf.por_impuesto, [
+      { pct: 10, base: 1459, cuota: 146, total: 1605 },
+      { pct: 21, base: 149, cuota: 31, total: 180 },
+    ]);
+    assert.equal(inf.por_familia.reduce((s, f) => s + f.total, 0), inf.ventas_netas);
+    assert.deepEqual(inf.por_familia.find((f) => f.nombre === 'Menús'),
+      { nombre: 'Menús', unidades: 1, total: 1305 });
+    assert.equal(inf.por_familia.find((f) => f.nombre === 'Principales').total, 480);
+    assert.equal(inf.por_producto.reduce((s, p) => s + p.total, 0), inf.ventas_netas);
+    assert.deepEqual(inf.por_producto.find((p) => p.nombre === 'Menú informe'),
+      { nombre: 'Menú informe', unidades: 1, total: 1305 });
+    assert.deepEqual(inf.por_producto.find((p) => p.nombre === 'Plato informe IVA21'),
+      { nombre: 'Plato informe IVA21', unidades: 1, total: 180 });
+    assert.deepEqual(inf.anulaciones, { cuentas: 1, importe_cuentas: 850, lineas: 1 });
+
+    // CSV resumen y detalle: Excel español, detalle suma el resumen, auditado.
+    const csv = async (ruta, token) => {
+      const res = await fetch(base2 + ruta, { headers: { Authorization: `Bearer ${token}` } });
+      return { estado: res.status, tipo: res.headers.get('content-type'),
+        nombre: res.headers.get('content-disposition'), texto: await res.text() };
+    };
+    const resumen = await csv('/informes/periodo/resumen.csv?desde=2026-11-01&hasta=2026-11-30', admin);
+    assert.equal(resumen.estado, 200);
+    assert.match(resumen.tipo, /text\/csv/);
+    assert.match(resumen.nombre, /tikeo-informe-2026-11-01-a-2026-11-30\.csv/);
+    assert.ok(resumen.texto.startsWith('\uFEFF') || resumen.texto.startsWith('Informe'), 'CSV con BOM para Excel');
+    assert.match(resumen.texto, /Ventas netas;17,85/);
+    assert.match(resumen.texto, /10;14,59;1,46;16,05/);
+    assert.match(resumen.texto, /Menús;1;13,05/);
+    const detalle = await csv('/informes/periodo/tickets.csv?desde=2026-11-01&hasta=2026-11-30', admin);
+    const filas = detalle.texto.trim().split('\r\n').slice(1);
+    assert.equal(filas.length, 3, 'dos tickets y un rectificativo, sin el de octubre');
+    const sumaDetalle = filas.reduce((s, f) => s + Math.round(Number(f.split(';')[8].replace(',', '.')) * 100), 0);
+    assert.equal(sumaDetalle, inf.ventas_netas);
+    assert.match(detalle.texto, /Rectificativo/);
+    assert.equal((await csv('/informes/periodo/tickets.csv?desde=2026-11-01&hasta=2026-11-30', camarero)).estado, 403);
+    const exportaciones = srv2.db.all(
+      "SELECT detalle FROM auditoria WHERE accion = 'exportar_informe' ORDER BY id");
+    assert.equal(exportaciones.length, 2);
+    assert.deepEqual(JSON.parse(exportaciones[0].detalle),
+      { desde: '2026-11-01', hasta: '2026-11-30', tipo: 'resumen' });
+    assert.deepEqual(JSON.parse(exportaciones[1].detalle),
+      { desde: '2026-11-01', hasta: '2026-11-30', tipo: 'tickets' });
+  } finally {
+    await srv2.cerrar();
+  }
+});

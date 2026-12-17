@@ -513,6 +513,31 @@ El informe desglosa `por_metodo`, `por_familia`, `por_producto`, `por_impuesto` 
 `por_usuario`. Los menús del día no duplican: la familia «Menús» lleva el precio cerrado y
 las elecciones cuentan unidades con solo su suplemento (ver «Menús del día»).
 
+## Informes por fechas
+
+```http
+GET  /api/informes/periodo?desde=2026-11-01&hasta=2026-11-30
+GET  /api/informes/periodo/resumen.csv?desde=2026-11-01&hasta=2026-11-30
+GET  /api/informes/periodo/tickets.csv?desde=2026-11-01&hasta=2026-11-30
+```
+
+Solo encargado/admin. El periodo es inclusivo en días naturales locales y se
+aplica a la fecha de cobro (`cerrado_en`); fechas inválidas o `desde` posterior
+a `hasta` → 400. El informe trae `ventas_brutas` (antes de descuentos),
+`descuentos`, `rectificativos {n,total}`, `ventas_netas`, `tickets`,
+`ticket_medio`, `comensales`, `por_metodo`, `mixtos {n,total}` (tickets con
+más de una forma de pago), `por_impuesto` (base y cuota por tipo),
+`por_familia`, `por_producto` y `anulaciones {cuentas, importe_cuentas,
+lineas}`. Todo en céntimos y cuadrando con los tickets: el descuento de cada
+cuenta se reparte entre sus líneas por resto mayor y los menús cuentan una
+vez por su precio cerrado (cada elección solo suma unidades y su suplemento).
+
+Los CSV van en formato Excel español (punto y coma, coma decimal, BOM):
+`resumen.csv` con el resumen, IVA, formas de pago, familias y productos;
+`tickets.csv` con una fila por ticket/rectificativo (número, fecha, mesa/alias,
+subtotal, descuento, total, base y cuota de IVA, formas de pago y usuario).
+Cada descarga se audita como `exportar_informe` con el periodo y el tipo.
+
 ## Tiempo real (WebSocket)
 
 Conexión: `ws://<IP>:3001/ws?token=<token>`. El servidor manda un ping cada 30 s.
