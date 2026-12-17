@@ -6,6 +6,14 @@ import { euros, useDatos, useReloj, duracion, minutosDesde } from '../util';
 
 const ZONA_KEY = 'tikeo.zona';
 
+// Tiempo corto para que quepa en la mesa sin recortarse: «31 min», «1h13», «2d 3h».
+const duracionCorta = (fecha) => {
+  const m = minutosDesde(fecha);
+  if (m < 60) return `${m} min`;
+  if (m < 1440) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}`;
+  return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+};
+
 export function PlanoMesas({ zona, onMesa, seleccionId, compacto }) {
   useReloj(30000);
   return (
@@ -27,7 +35,7 @@ export function PlanoMesas({ zona, onMesa, seleccionId, compacto }) {
                 {!compacto && (
                   <span className="mesa-info">
                     {m.comensales > 0 && <>👤{m.comensales} · </>}
-                    <span className={minutosDesde(m.abierto_en) > 90 ? 'alerta' : ''}>{duracion(m.abierto_en)}</span>
+                    <span className={minutosDesde(m.abierto_en) > 90 ? 'alerta' : ''}>{duracionCorta(m.abierto_en)}</span>
                   </span>
                 )}
                 {m.pendientes > 0 && <span className="mesa-pend" title="Productos sin enviar a cocina">{m.pendientes}</span>}

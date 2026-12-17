@@ -59,8 +59,12 @@ h3 { font-size: 14px; color: var(--suave); text-transform: uppercase; letter-spa
 .btn-icono { background: none; border: none; font-size: 20px; padding: 6px 10px; color: var(--suave); }
 
 /* ---------- Estructura ---------- */
-.app { display: grid; grid-template-rows: 60px auto 1fr; height: 100%; }
-.barra { display: flex; align-items: center; gap: 16px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--borde); }
+/* Columna flexible: los avisos (actualización/impresión) solo ocupan cuando
+   existen; el contenido se queda siempre con todo el alto restante. Con
+   rejilla de filas fijas, sin avisos el contenido caía en la fila auto y
+   la pantalla quedaba a media altura. */
+.app { display: flex; flex-direction: column; height: 100%; }
+.barra { flex: none; height: 60px; display: flex; align-items: center; gap: 16px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--borde); }
 .marca { font-weight: 800; font-size: 22px; letter-spacing: -.02em; color: var(--primario); display: flex; align-items: baseline; gap: 10px; min-width: 180px; }
 .marca span { font-size: 13px; font-weight: 500; color: var(--suave); letter-spacing: 0; }
 .barra nav { display: flex; gap: 6px; flex: 1; }
@@ -75,7 +79,7 @@ h3 { font-size: 14px; color: var(--suave); text-transform: uppercase; letter-spa
 .punto { width: 10px; height: 10px; border-radius: 50%; }
 .punto.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
 .punto.ko { background: var(--peligro); }
-.contenido { overflow: hidden; min-height: 0; }
+.contenido { flex: 1; overflow: hidden; min-height: 0; }
 
 /* ---------- Pestañas / chips ---------- */
 .pestanas { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -157,16 +161,17 @@ select.campo { appearance: auto; }
   background-image: radial-gradient(var(--panel-3) 1px, transparent 1px); background-size: 24px 24px; min-height: 300px; overflow: hidden; }
 .plano.compacto { height: 55vh; flex: none; margin-top: 10px; }
 .mesa { position: absolute; border-radius: 12px; border: 2px solid transparent; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 2px; padding: 4px; overflow: hidden; transition: transform .08s; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+  gap: 1px; padding: 6px 8px; overflow: hidden; line-height: 1.15; min-height: 72px; transition: transform .08s; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
 .mesa:active { transform: scale(.96); }
 .mesa-redonda { border-radius: 50%; }
 .mesa-libre { background: var(--panel-3); border-color: #48505e; }
 .mesa-ocupada { background: #1e4f8f; border-color: #3b82f6; }
 .mesa-cuenta { background: #8a5a00; border-color: #f59f00; }
 .mesa.seleccionada { border-color: #fff; box-shadow: 0 0 0 3px var(--primario); }
-.mesa-nombre { font-weight: 700; font-size: 18px; }
-.mesa-total { font-weight: 600; font-size: 14px; }
-.mesa-info { font-size: 12px; opacity: .85; }
+.mesa-nombre { font-weight: 700; font-size: 21px; line-height: 1.1; }
+.mesa-total { font-weight: 600; font-size: 16px; line-height: 1.15; white-space: nowrap; }
+.mesa-info { font-size: 13px; opacity: .9; line-height: 1.15; white-space: nowrap; }
+.mesa-redonda .mesa-info { font-size: 12px; max-width: 88%; }
 .mesa-info .alerta { color: #ffc078; font-weight: 700; }
 .mesa-pend { position: absolute; top: 4px; right: 6px; background: var(--peligro); border-radius: 10px; min-width: 20px; height: 20px; font-size: 12px; font-weight: 700; display: grid; place-items: center; padding: 0 5px; }
 .mesa-redonda .mesa-pend { top: 10%; right: 10%; }
