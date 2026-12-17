@@ -193,18 +193,25 @@ select.campo { appearance: auto; }
 .linea { display: grid; grid-template-columns: 38px 1fr auto 18px; gap: 8px; align-items: start; padding: 10px 8px; border-radius: 8px; border-bottom: 1px solid var(--panel-2); }
 .linea.sel { background: rgba(59, 130, 246, .2); outline: 1px solid var(--primario); }
 .linea-cant { font-weight: 700; font-size: 16px; text-align: center; background: var(--panel-2); border-radius: 6px; padding: 2px 0; }
-.linea-nombre { font-size: 16px; font-weight: 500; }
+.linea-nombre { font-size: 15px; font-weight: 500; }
 .linea-nombre small { display: block; color: var(--suave); font-size: 13px; font-weight: 400; }
 .linea-nota { color: #ffc078 !important; }
 .linea-cambio { color: #74c0fc !important; font-weight: 700; }
-.btn-cambio { background: rgba(59, 130, 246, .22); border-color: var(--primario); color: #a5d8ff; font-weight: 800; }
-.linea-importe { font-weight: 600; font-variant-numeric: tabular-nums; }
+.btn-cambio { background: rgba(59, 130, 246, .22); border-color: var(--primario); color: #a5d8ff; font-weight: 600; }
+.linea-importe { font-weight: 600; font-size: 15px; font-variant-numeric: tabular-nums; }
 .linea-estado { color: var(--ok); font-weight: 700; }
 .linea-pendiente .linea-estado { color: var(--aviso); font-size: 22px; line-height: 16px; }
 .linea-pendiente { background: rgba(245, 159, 0, .06); }
 .linea-anulado { opacity: .45; text-decoration: line-through; }
-.linea-acciones { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 6px; padding: 8px; border-top: 1px solid var(--borde); background: var(--panel-2); }
-.linea-acciones .btn { font-size: 18px; }
+/* Panel de acciones de la línea: rejilla fija de 4 columnas en dos filas
+   (− + Nota Precio / Cambiar plato Anular), sin solapes sea cual sea el
+   ancho. Fuente contenida y ligera; botones táctiles de 48px. */
+.linea-acciones { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding: 8px; border-top: 1px solid var(--borde); background: var(--panel-2); }
+.linea-acciones .btn { font-size: 15px; font-weight: 500; min-height: 48px; padding: 8px 4px; min-width: 0; overflow: hidden; }
+.linea-acciones .btn-cambio { grid-column: span 2; }
+.linea-acciones .btn-peligro { grid-column: span 2; }
+.linea-acciones .btn-ancho { grid-column: 1 / -1; }
+.linea-acciones .linea-tiempos { grid-column: 1 / -1; }
 .ticket-totales { padding: 10px 14px; border-top: 1px solid var(--borde); display: grid; gap: 4px; }
 .ticket-totales div { display: flex; justify-content: space-between; color: var(--suave); }
 .ticket-totales .total { color: var(--texto); font-size: 26px; font-weight: 700; }
@@ -764,9 +771,10 @@ select.campo { appearance: auto; }
 .menu-eleccion.linea-anulado { opacity: .5; cursor: default; }
 .menu-eleccion.linea-anulado .menu-eleccion-nombre { text-decoration: line-through; }
 .menu-eleccion-base { cursor: default; border-bottom: 1px solid var(--panel-2); }
-.linea-acciones-menu { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); align-items: center; }
+.linea-acciones-menu { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
 .linea-acciones-menu .menu-acciones-titulo { grid-column: 1 / -1; }
-.menu-acciones-titulo { font-weight: 700; padding: 0 4px; }
+.linea-acciones-menu .btn-cambio, .linea-acciones-menu .btn-peligro { grid-column: span 1; }
+.menu-acciones-titulo { font-weight: 600; font-size: 15px; padding: 0 4px; }
 .menu-acciones-titulo small { display: block; color: var(--suave); font-weight: 500; font-size: 12px; }
 .fila-sel-menu { border-color: rgba(245, 159, 0, .5); }
 

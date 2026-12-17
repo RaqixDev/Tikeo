@@ -1679,17 +1679,25 @@ test('menú: modificar prohibido y reglas de eliminar/anular', async () => {
     return { p, pedido: r.datos };
   };
 
-  // Antes de enviar: cantidad/precio/tiempo prohibidos, notas sí, y
+  // Antes de enviar: cantidad/tiempo prohibidos, notas y precio sí, y
   // eliminar una elección borra la instancia entera.
   const a = await pedirMenu('Prueba menú eliminar A');
   const elecA = a.pedido.lineas.find((l) => l.menu_grupo_nombre === 'Primero');
-  for (const cambio of [{ cantidad: 2 }, { precio: 1 }, { tiempo: 2 }]) {
+  for (const cambio of [{ cantidad: 2 }, { tiempo: 2 }]) {
     const r = await api('PATCH', `/pedidos/${a.p.id}/lineas/${elecA.id}`, cambio, tokenCamarero);
     assert.equal(r.estado, 409, JSON.stringify(cambio));
     assert.match(r.datos.error, /menú/);
   }
   const baseA = a.pedido.lineas.find((l) => l.menu_es_base);
-  assert.equal((await api('PATCH', `/pedidos/${a.p.id}/lineas/${baseA.id}`, { precio: 1 })).estado, 409);
+  // Precio libre también en menú: suplemento de la elección y precio
+  // cerrado de la base, pendientes incluso por el camarero.
+  let rp = await api('PATCH', `/pedidos/${a.p.id}/lineas/${elecA.id}`, { precio: 150 }, tokenCamarero);
+  assert.equal(rp.estado, 200);
+  assert.equal(rp.datos.total, 1250);
+  assert.equal(rp.datos.lineas.find((l) => l.id === elecA.id).suplemento, 150);
+  rp = await api('PATCH', `/pedidos/${a.p.id}/lineas/${baseA.id}`, { precio: 1000 }, tokenCamarero);
+  assert.equal(rp.estado, 200);
+  assert.equal(rp.datos.total, 1150);
   let r = await api('PATCH', `/pedidos/${a.p.id}/lineas/${elecA.id}`, { notas: 'sin cebolla' }, tokenCamarero);
   assert.equal(r.estado, 200);
   assert.equal(r.datos.lineas.find((l) => l.id === elecA.id).notas, 'sin cebolla');
@@ -2656,4 +2664,48 @@ test('informes por fechas: menú, suplemento, descuento, mixto y rectificativo c
   } finally {
     await srv2.cerrar();
   }
+});
+
+test('precio libre: cualquier artículo de la mesa, pendiente o enviado', async () => {
+  const calamares = await productoDemo('Calamares');
+  const p = (await api('POST', '/pedidos', { nombre: 'Precio libre' }, tokenCamarero)).datos;
+  let r = await api('POST', `/pedidos/${p.id}/lineas`,
+    { lineas: [{ producto_id: calamares.id, cantidad: 2 }] }, tokenCamarero);
+  const linea = r.datos.lineas[0];
+  assert.equal(r.datos.total, calamares.precio * 2);
+
+  // Pendiente: el camarero puede, precio por unidad, total recalculado.
+  r = await api('PATCH', `/pedidos/${p.id}/lineas/${linea.id}`, { precio: 900 }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.total, 1800);
+
+  // Con descuento, el total sigue cuadrando tras cambiar el precio.
+  r = await api('PATCH', `/pedidos/${p.id}`, { descuento_pct: 10 });
+  assert.equal(r.datos.total, 1620);
+  r = await api('PATCH', `/pedidos/${p.id}/lineas/${linea.id}`, { precio: 1000 }, tokenCamarero);
+  assert.equal(r.datos.subtotal, 2000);
+  assert.equal(r.datos.descuento, 200);
+  assert.equal(r.datos.total, 1800);
+  await api('PATCH', `/pedidos/${p.id}`, { descuento_pct: 0 });
+
+  // Enviado a cocina: camarero no (403), encargado sí, auditado.
+  await api('POST', `/pedidos/${p.id}/enviar`, {}, tokenCamarero);
+  assert.equal((await api('PATCH', `/pedidos/${p.id}/lineas/${linea.id}`, { precio: 500 }, tokenCamarero)).estado, 403);
+  r = await api('PATCH', `/pedidos/${p.id}/lineas/${linea.id}`, { precio: 750 });
+  assert.equal(r.estado, 200);
+  assert.equal(r.datos.total, 1500);
+  const auditoria = srv.db.all(
+    "SELECT detalle FROM auditoria WHERE accion = 'cambio_precio' AND entidad_id = ? ORDER BY id", linea.id);
+  assert.equal(auditoria.length, 3);
+  const ultimo = JSON.parse(auditoria[2].detalle);
+  assert.equal(ultimo.antes, 1000);
+  assert.equal(ultimo.despues, 750);
+  assert.equal(ultimo.estado, 'enviado');
+
+  // Cobrada la cuenta, ya no se toca el precio.
+  if (!(await api('GET', '/caja')).datos) await api('POST', '/caja/abrir', { fondo_inicial: 10000 });
+  const efectivo = (await api('GET', '/catalogo')).datos.metodos_pago.find((m) => m.tipo === 'efectivo');
+  r = await api('POST', `/pedidos/${p.id}/cobrar`, { pagos: [{ metodo_pago_id: efectivo.id }] }, tokenCamarero);
+  assert.equal(r.estado, 200);
+  assert.equal((await api('PATCH', `/pedidos/${p.id}/lineas/${linea.id}`, { precio: 1 })).estado, 409);
 });

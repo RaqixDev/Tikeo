@@ -291,11 +291,21 @@ export default function Pedido({ pedidoId }) {
     ejecutar(() => patch(`/pedidos/${pedido.id}/lineas/${l.id}`, { notas: n }));
   };
 
+  // Precio libre de cualquier artículo de la mesa, pendiente o ya enviado
+  // (enviado: solo encargado, lo exige también el servidor). En un menú,
+  // la base es el precio cerrado y la elección su suplemento.
   const precioLinea = async (l) => {
-    const v = await ui.pedirNumero({ titulo: `Precio de ${l.nombre}`, inicial: (l.precio_unitario / 100).toFixed(2).replace('.', ','), decimales: true, sufijo: '€' });
+    const que = l.menu_es_base ? `Precio cerrado de ${l.nombre}`
+      : l.menu_instancia ? `Suplemento de ${l.nombre}` : `Precio de ${l.nombre}`;
+    const v = await ui.pedirNumero({
+      titulo: que,
+      mensaje: l.cantidad > 1 ? `Precio por unidad (hay ${cantidad(l.cantidad)}), IVA incluido` : 'IVA incluido',
+      inicial: (l.precio_unitario / 100).toFixed(2).replace('.', ','), decimales: true, sufijo: '€',
+    });
     if (v == null) return;
     ejecutar(() => patch(`/pedidos/${pedido.id}/lineas/${l.id}`, { precio: aCentimos(v) }));
   };
+  const puedePrecio = (l, enviada) => !enviada || esEncargado(usuario);
 
   // Sin opciones envía todo lo pendiente. Con { tiempos: [0,1] } solo esos tiempos.
   const enviar = async (opciones = {}, etiqueta = 'Pedido enviado') => {
@@ -483,14 +493,16 @@ export default function Pedido({ pedidoId }) {
             <button className="btn" onClick={() => cambiarCantidad(lineaSel, -1)}>−</button>
             <button className="btn" onClick={() => cambiarCantidad(lineaSel, 1)}>＋</button>
             <button className="btn" onClick={() => notaLinea(lineaSel)}>✎ Nota</button>
+            <button className="btn" disabled={!puedePrecio(lineaSel, lineaSel.estado === 'enviado')}
+              title={lineaSel.estado === 'enviado' && !esEncargado(usuario) ? 'Ya enviado: solo un encargado puede cambiar el precio' : 'Cambiar el precio de este artículo'}
+              onClick={() => precioLinea(lineaSel)}>€ Precio</button>
             {lineaSel.estado === 'enviado' && (
               <button className="btn btn-cambio" onClick={() => abrirCambio(lineaSel)}
                 title="Cambiar una unidad ya enviada por otro plato de la misma familia">
                 ↔ Cambiar plato
               </button>
             )}
-            {esEncargado(usuario) && lineaSel.estado === 'pendiente' && <button className="btn" onClick={() => precioLinea(lineaSel)}>€ Precio</button>}
-            <button className="btn btn-peligro" onClick={() => eliminarLinea(lineaSel)}>{lineaSel.estado === 'pendiente' ? '🗑 Quitar' : 'Anular'}</button>
+            <button className={`btn btn-peligro ${lineaSel.estado === 'pendiente' ? 'btn-ancho' : ''}`} onClick={() => eliminarLinea(lineaSel)}>{lineaSel.estado === 'pendiente' ? '🗑 Quitar' : 'Anular'}</button>
             {lineaSel.estado === 'pendiente' && (
               <div className="linea-tiempos">
                 <span>Tiempo:</span>
@@ -512,10 +524,13 @@ export default function Pedido({ pedidoId }) {
               <small>
                 {lineaSel.estado === 'enviado'
                   ? `En cocina: ${ETIQUETA_COCINA[lineaSel.estado_cocina] || lineaSel.estado_cocina} · se puede cambiar por otro plato del mismo grupo`
-                  : 'Elección de menú: no se cambia cantidad, precio ni tiempo'}
+                  : 'Elección de menú: cantidad y tiempo fijos; el suplemento se puede cambiar'}
               </small>
             </span>
             {lineaSel.estado === 'pendiente' && <button className="btn" onClick={() => notaLinea(lineaSel)}>✎ Nota</button>}
+            <button className="btn" disabled={!puedePrecio(lineaSel, lineaSel.estado === 'enviado' || grupoSel?.algunaEnviada)}
+              title="Cambiar el suplemento de esta elección"
+              onClick={() => precioLinea(lineaSel)}>€ Suplemento</button>
             {lineaSel.estado === 'enviado' && (
               <button className="btn btn-cambio" onClick={() => abrirCambio(lineaSel)}
                 title="Cambiar esta elección ya enviada por otro plato del mismo grupo del menú">
@@ -539,6 +554,11 @@ export default function Pedido({ pedidoId }) {
             <button className="btn" onClick={() => alternarMenuAbierto(grupoSel.instancia)}>
               {menusAbiertos.has(grupoSel.instancia) ? '▾ Plegar' : '▸ Ver elecciones'}
             </button>
+            {grupoSel.base && (
+              <button className="btn" disabled={!puedePrecio(grupoSel.base, grupoSel.algunaEnviada)}
+                title="Cambiar el precio cerrado de este menú"
+                onClick={() => precioLinea(grupoSel.base)}>€ Precio menú</button>
+            )}
             <button className="btn btn-peligro"
               disabled={grupoSel.algunaEnviada && grupoSel.elecciones.some((l) => l.estado !== 'anulado')}
               title={grupoSel.algunaEnviada ? 'Ya hay elecciones enviadas: anúlalas una a una' : 'Quitar el menú entero de la cuenta'}

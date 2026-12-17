@@ -116,7 +116,11 @@ POST  /api/pedidos/:id/lineas     { lineas: [{ producto_id, cantidad, modificado
 POST  /api/pedidos/:id/menus      { menu_id, elecciones: [{ grupo_id, producto_id|null, notas? }], forzar? }
                                    o { menu_id, instancias: [{ elecciones: [...] }, ...], forzar? }
                                    añade uno o varios menús del día enteros (ver «Menús del día»)
-PATCH /api/pedidos/:id/lineas/:l  { cantidad?, notas?, precio?, tiempo? }   (solo líneas pendientes)
+PATCH /api/pedidos/:id/lineas/:l  { cantidad?, notas?, precio?, tiempo? }   (cantidad/tiempo: solo pendientes;
+                                   precio: cualquier artículo de cuenta abierta, por unidad, IVA incluido;
+                                   pendiente lo puede el camarero, ya enviado exige encargado —403—;
+                                   en menú, la base es el precio cerrado y la elección su suplemento;
+                                   cuenta cobrada/cerrada o línea anulada → 409; auditado cambio_precio)
 GET  /api/pedidos/:id/lineas/:l/cambio  sustitutos para cambiar un plato ya enviado
 POST /api/pedidos/:id/lineas/:l/cambio  { producto_id, confirmar_listo? }  cambia una unidad ya enviada
 DELETE /api/pedidos/:id/lineas/:l?motivo=...   pendiente → se borra; enviada → se anula (encargado)
