@@ -116,6 +116,8 @@ h3 { font-size: 14px; color: var(--suave); text-transform: uppercase; letter-spa
 .tecla-sec { color: var(--suave); }
 .tecla-ok { grid-column: 1 / -1; background: var(--primario); border-color: var(--primario); color: #fff; font-size: 19px; }
 .visor { background: var(--fondo); border: 1px solid var(--borde); border-radius: 12px; padding: 14px 18px; font-size: 36px; font-weight: 700; text-align: right; margin-bottom: 12px; font-variant-numeric: tabular-nums; }
+.visor-seleccionado { border-color: var(--primario); }
+.visor-seleccionado .visor-valor { background: var(--primario); color: #fff; border-radius: 8px; padding: 0 8px; }
 .visor-sufijo { font-size: 22px; color: var(--suave); margin-left: 8px; }
 
 /* ---------- Modales y avisos ---------- */

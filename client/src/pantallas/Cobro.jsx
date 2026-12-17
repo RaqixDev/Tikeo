@@ -129,7 +129,7 @@ export default function Cobro({ pedido, lineas, totalParcial, onCerrar, onCobrad
           {entregadoC != null && entregadoC >= importeC && (
             <div className="cobro-cambio-prev">Cambio: <b>{euros(entregadoC - importeC)}</b></div>
           )}
-          <Teclado valor={campo === 'importe' ? importe : entregado} onCambio={campo === 'importe' ? setImporte : setEntregado} decimales />
+          <Teclado key={campo} seleccionarAlAbrir valor={campo === 'importe' ? importe : entregado} onCambio={campo === 'importe' ? setImporte : setEntregado} decimales />
         </div>
         <div className="cobro-der">
           <h3>Efectivo rápido</h3>
