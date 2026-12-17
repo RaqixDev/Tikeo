@@ -26,8 +26,18 @@ export function Modal({ titulo, onCerrar, children, ancho = 520, pie, clase = ''
 }
 
 // Teclado numérico táctil. `valor` es texto; admite coma decimal si `decimales`.
-export function Teclado({ valor, onCambio, decimales = false, onAceptar, extra }) {
+// Con `seleccionarAlAbrir`, un valor ya presente nace seleccionado: la primera
+// tecla numérica o la coma lo sustituye entero, sin tener que borrarlo a mano.
+export function Teclado({ valor, onCambio, decimales = false, onAceptar, extra, seleccionarAlAbrir = false, seleccionado: selProp, onSeleccion }) {
+  const [selInterno, setSelInterno] = useState(seleccionarAlAbrir && valor !== '');
+  const seleccionado = selProp ?? selInterno;
+  const marcarSeleccion = (v) => { setSelInterno(v); onSeleccion?.(v); };
   const pulsar = (t) => {
+    if (seleccionado) {
+      if (/^[0-9]$/.test(t)) { marcarSeleccion(false); return onCambio(t); }
+      if (t === ',' && decimales) { marcarSeleccion(false); return onCambio('0,'); }
+      if (t === '⌫' || t === 'C') { marcarSeleccion(false); return onCambio(''); }
+    }
     if (t === '⌫') return onCambio(valor.slice(0, -1));
     if (t === 'C') return onCambio('');
     if (t === ',') {
@@ -63,6 +73,7 @@ export function Teclado({ valor, onCambio, decimales = false, onAceptar, extra }
 
 function DialogoNumero({ titulo, mensaje, inicial = '', decimales, sufijo, onFin }) {
   const [v, setV] = useState(String(inicial));
+  const [seleccionado, setSeleccionado] = useState(String(inicial) !== '');
   const aceptar = () => onFin(v === '' ? null : v);
   return (
     <Modal titulo={titulo} onCerrar={() => onFin(undefined)} ancho={380}
@@ -71,8 +82,8 @@ function DialogoNumero({ titulo, mensaje, inicial = '', decimales, sufijo, onFin
         <button className="btn btn-primario" onClick={aceptar}>Aceptar</button>
       </>}>
       {mensaje && <p className="texto-suave">{mensaje}</p>}
-      <div className="visor">{v || '0'}{sufijo && <span className="visor-sufijo">{sufijo}</span>}</div>
-      <Teclado valor={v} onCambio={setV} decimales={decimales} onAceptar={aceptar} />
+      <div className={`visor ${seleccionado ? 'visor-seleccionado' : ''}`}><span className="visor-valor">{v || '0'}</span>{sufijo && <span className="visor-sufijo">{sufijo}</span>}</div>
+      <Teclado valor={v} onCambio={setV} decimales={decimales} onAceptar={aceptar} seleccionado={seleccionado} onSeleccion={setSeleccionado} />
     </Modal>
   );
 }
