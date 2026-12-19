@@ -1,7 +1,7 @@
 {
   "name": "tikeo",
   "productName": "Tikeo",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Tikeo - TPV táctil para restaurantes (mesas, comandas y cobros)",
   "main": "electron/main.js",
   "private": true,
