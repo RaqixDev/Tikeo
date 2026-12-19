@@ -112,6 +112,14 @@ function Productos() {
           { campo: 'nombre_corto', etiqueta: 'Nombre corto (botón y comanda)', ayuda: 'Opcional' },
           { campo: 'familia_id', etiqueta: 'Familia', tipo: 'select', opciones: catalogo.familias.map((f) => ({ valor: f.id, texto: f.nombre })) },
           { campo: 'precio', etiqueta: 'Precio de venta (IVA incluido, €)', tipo: 'euros' },
+          ...(catalogo.zonas || []).map((z) => ({
+            campo: `precio_zona_${z.id}`, etiqueta: `Precio en ${z.nombre} (€)`, tipo: 'euros', opcional: true,
+            ayuda: z.recargo_tipo === 'porcentaje' && z.recargo_valor
+              ? `Vacío = precio normal con recargo de zona (${z.recargo_valor > 0 ? '+' : ''}${z.recargo_valor} %)`
+              : z.recargo_tipo === 'importe' && z.recargo_valor
+                ? `Vacío = precio normal con recargo de zona (${z.recargo_valor > 0 ? '+' : ''}${euros(z.recargo_valor)})`
+                : 'Vacío = precio normal',
+          })),
           { campo: 'precio_libre', etiqueta: 'Pedir precio al vender', tipo: 'bool' },
           { campo: 'disponible', etiqueta: 'Disponible para vender', tipo: 'bool', ayuda: 'Desmárcalo cuando se acabe (86): seguirá en carta, pero no se podrá pedir' },
           { campo: 'impuesto_id', etiqueta: 'Impuesto', tipo: 'select', opciones: catalogo.impuestos.map((i) => ({ valor: i.id, texto: i.nombre })) },

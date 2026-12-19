@@ -2,7 +2,7 @@ import { useMemo, useState, useRef, useEffect } from 'react';
 import { get, post, put, patch, del } from '../api';
 import { useApp } from '../App';
 import { Modal, useUI } from '../componentes/ui';
-import { euros, cantidad, useDatos, duracion, aCentimos, esEncargado, useEvento } from '../util';
+import { euros, cantidad, useDatos, duracion, aCentimos, esEncargado, useEvento, precioEnZona } from '../util';
 import Cobro, { asegurarCaja } from './Cobro';
 import { SelectorMesa } from './Sala';
 import { AsistenteMenu, agruparMenus, resumenElecciones, textoFranja } from './Menus';
@@ -65,6 +65,7 @@ export default function Pedido({ pedidoId }) {
 
   if (!pedido) return <div className="cargando">Cargando cuenta…</div>;
 
+  const zonaPedido = (catalogo.zonas || []).find((z) => z.id === pedido.zona_id) || null;
   const lineaSel = pedido.lineas.find((l) => l.id === seleccion);
   // Menús pedidos: cada instancia es un grupo inseparable en la comanda.
   const gruposMenu = agruparMenus(pedido.lineas);
@@ -103,7 +104,7 @@ export default function Pedido({ pedidoId }) {
     const tiempoEfectivo = tiempoSel ?? familias.find((f) => f.id === producto.familia_id)?.tiempo_defecto ?? 1;
     // Si ya hay una línea pendiente idéntica en el mismo tiempo, se suma cantidad
     const igual = !mods.length && !notas && !producto.precio_libre &&
-      pedido.lineas.find((l) => l.estado === 'pendiente' && !l.menu_instancia && l.producto_id === producto.id && l.tiempo === tiempoEfectivo && !l.modificadores.length && !l.notas);
+      pedido.lineas.find((l) => l.estado === 'pendiente' && !l.menu_instancia && l.producto_id === producto.id && l.tiempo === tiempoEfectivo && !l.modificadores.length && !l.notas && !l.precio_manual && l.precio_unitario === precioEnZona(producto, zonaPedido));
     const r = await ejecutar(() => igual
       ? patch(`/pedidos/${pedido.id}/lineas/${igual.id}`, { cantidad: igual.cantidad + cant })
       : post(`/pedidos/${pedido.id}/lineas`, {
@@ -168,14 +169,15 @@ export default function Pedido({ pedidoId }) {
     const cantidad = multiplicador;
     // No se resetea el ×N al abrir: si se cancela el asistente, el ×N
     // sigue puesto para reintentar. Se resetea al añadir los menús.
-    if (menu.disponible_ahora) { return setModal({ tipo: 'menu', menu, cantidad, forzar: false }); }
+    const menuZona = { ...menu, precio: precioEnZona(menu, zonaPedido) };
+    if (menu.disponible_ahora) { return setModal({ tipo: 'menu', menu: menuZona, cantidad, forzar: false }); }
     // Fuera de franja solo lo ve (y lo puede forzar) un encargado.
     if (!esEncargado(usuario)) return;
     const ok = await ui.confirmar(
       `«${menu.nombre}» no se ofrece ahora (franja: ${textoFranja(menu)}). ¿Forzarlo como encargado? Quedará registrado en auditoría.`,
       { titulo: 'Menú fuera de franja', si: 'Forzar menú' },
     );
-    if (ok) { setModal({ tipo: 'menu', menu, cantidad, forzar: true }); }
+    if (ok) { setModal({ tipo: 'menu', menu: menuZona, cantidad, forzar: true }); }
   };
 
   const menuAnadido = (r) => {
@@ -382,7 +384,17 @@ export default function Pedido({ pedidoId }) {
 
   const elegirMesaDestino = async (mesa, lineas) => {
     const destinoOcupado = !!mesa.pedido_id;
-    if (destinoOcupado && !lineas && !(await ui.confirmar(`La mesa ${mesa.nombre} tiene cuenta abierta. ¿Juntar ambas cuentas?`, { si: 'Juntar' }))) return;
+    let previa = null;
+    try { previa = await post(`/pedidos/${pedido.id}/mover/previsualizar`, { mesa_id: mesa.id, lineas }); }
+    catch (e) { return ui.error(e); }
+    if (previa.cambios.length) {
+      const detalle = previa.cambios.map((c) => `${c.nombre}: ${euros(c.antes)} → ${euros(c.despues)}`).join(' · ');
+      const ok = await ui.confirmar(
+        `Al pasar a ${previa.zona_destino}, lo sin enviar se recalcula (${detalle}). ` +
+        `Total: ${euros(previa.total_antes)} → ${euros(previa.total_despues)}. Lo ya enviado a cocina y el precio libre no cambian. ¿Seguir?`,
+        { titulo: `Mover a la mesa ${mesa.nombre}`, si: destinoOcupado && !lineas ? 'Juntar' : 'Mover' });
+      if (!ok) return;
+    } else if (destinoOcupado && !lineas && !(await ui.confirmar(`La mesa ${mesa.nombre} tiene cuenta abierta. ¿Juntar ambas cuentas?`, { si: 'Juntar' }))) return;
     cerrandoAqui.current = true;
     const r = await ejecutar(() => post(`/pedidos/${pedido.id}/mover`, { mesa_id: mesa.id, lineas }));
     setModal(null);
@@ -631,7 +643,7 @@ export default function Pedido({ pedidoId }) {
           ))}
         </div>
         {modoMenus && !busqueda ? (
-          <PanelMenus menus={menusLista} usuario={usuario} cantidad={multiplicador} onPulsar={pulsarMenu} />
+          <PanelMenus menus={menusLista} usuario={usuario} cantidad={multiplicador} zona={zonaPedido} onPulsar={pulsarMenu} />
         ) : (<>
         <div className="selector-tiempos" aria-label="Tiempo en el que se añade el producto">
           <span className="selector-tiempos-titulo">Tiempo:</span>
@@ -653,7 +665,7 @@ export default function Pedido({ pedidoId }) {
               style={{ '--color': p.color || colorFamilia(p.familia_id) }} onClick={() => pulsarProducto(p)}>
               <span className="producto-nombre">{p.nombre_corto || p.nombre}</span>
               {p.disponible
-                ? <span className="producto-precio">{p.precio_libre ? 'Precio libre' : euros(p.precio)}</span>
+                ? <span className="producto-precio">{p.precio_libre ? 'Precio libre' : euros(precioEnZona(p, zonaPedido))}</span>
                 : <span className="producto-etiqueta-agotado">Agotado</span>}
               {p.grupos_modificadores?.length > 0 && <span className="producto-mods">⋯</span>}
             </button>
@@ -677,7 +689,7 @@ export default function Pedido({ pedidoId }) {
           }} />
       )}
       {modal?.tipo === 'modificadores' && (
-        <ModalModificadores producto={modal.producto} onCerrar={() => setModal(null)}
+        <ModalModificadores producto={modal.producto} precioBase={modal.precio ?? precioEnZona(modal.producto, zonaPedido)} onCerrar={() => setModal(null)}
           onAceptar={(mods, notas) => { setModal(null); anadir(modal.producto, mods, notas, modal.precio); }} />
       )}
       {modal?.tipo === 'cobro' && (
@@ -812,7 +824,7 @@ function GrupoMenuLinea({ grupo, abierto, seleccionado, seleccion, onCabecera, o
 // Panel de menús en la carta: el camarero solo ve los que se ofrecen
 // ahora; el encargado ve también los de fuera de franja, marcados, y
 // puede forzarlos (con confirmación y auditoría).
-function PanelMenus({ menus, usuario, cantidad = 1, onPulsar }) {
+function PanelMenus({ menus, usuario, cantidad = 1, zona = null, onPulsar }) {
   if (!menus) return <div className="vacio panel-menus-vacio">Cargando menús…</div>;
   const encargado = esEncargado(usuario);
   const visibles = encargado ? menus : menus.filter((m) => m.disponible_ahora);
@@ -832,7 +844,7 @@ function PanelMenus({ menus, usuario, cantidad = 1, onPulsar }) {
         <button key={m.id} className={`tarjeta-menu ${m.disponible_ahora ? '' : 'fuera-franja'}`} onClick={() => onPulsar(m)}>
           <span className="tarjeta-menu-cab">
             <span className="tarjeta-menu-nombre">🍽 {cantidad > 1 ? `${cantidad} × ` : ''}{m.nombre}</span>
-            <span className="tarjeta-menu-precio">{euros(cantidad * m.precio)}{cantidad > 1 ? <small> ({euros(m.precio)} c/u)</small> : ''}</span>
+            <span className="tarjeta-menu-precio">{euros(cantidad * precioEnZona(m, zona))}{cantidad > 1 ? <small> ({euros(precioEnZona(m, zona))} c/u)</small> : ''}</span>
           </span>
           <span className="tarjeta-menu-grupos">
             {(m.grupos || []).map((g) => g.nombre).join(' · ') || 'Sin grupos'}
@@ -1027,7 +1039,7 @@ function ModalModificadores({ producto, onAceptar, onCerrar }) {
   return (
     <Modal titulo={producto.nombre} onCerrar={onCerrar} ancho={720}
       pie={<>
-        <span className="pie-total">{euros(producto.precio + extra)}</span>
+        <span className="pie-total">{euros((precioBase ?? producto.precio) + extra)}</span>
         <button className="btn" onClick={onCerrar}>Cancelar</button>
         <button className="btn btn-primario" onClick={aceptar}>Añadir</button>
       </>}>

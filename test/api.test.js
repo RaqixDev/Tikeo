@@ -372,7 +372,7 @@ test('migración v3 sobre una base v2', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
       assert.equal(db.get('SELECT tiempo_defecto FROM familias WHERE id = 1').tiempo_defecto, 1);
       const linea = db.get('SELECT tiempo, marchado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 1);
@@ -851,7 +851,7 @@ test('migración v4 sobre una base v3', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
       const linea = db.get('SELECT tiempo, estado_cocina, preparando_en, listo_en, servido_en, anulado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 2);
       assert.equal(linea.estado_cocina, 'pendiente');
@@ -1085,7 +1085,7 @@ test('migración v5 sobre una base v4', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
       const columnas = db.all('PRAGMA table_info(trabajos_impresion)').map((c) => c.name);
       for (const col of ['impresora_id', 'impresora_nombre', 'tipo_impresora', 'direccion', 'ancho_caracteres',
         'tipo', 'pedido_id', 'texto', 'estado', 'intentos', 'ultimo_error', 'creado_en',
@@ -1143,7 +1143,7 @@ test('copias: listar con resumen, permisos y copia manual auditada', async () =>
     assert.equal(creada.estado, 200);
     assert.match(creada.datos.nombre, /^tikeo-.*\.db$/);
     assert.equal(creada.datos.resumen.negocio, 'Mi Restaurante');
-    assert.equal(creada.datos.resumen.version_esquema, 7);
+    assert.equal(creada.datos.resumen.version_esquema, 8);
     assert.ok(creada.datos.resumen.productos > 20);
     assert.ok(creada.datos.resumen.mesas > 0);
 
@@ -1299,8 +1299,8 @@ test('estado del sistema, logs sin secretos y diagnóstico', async () => {
     assert.equal(estado.estado, 200);
     assert.equal(estado.datos.version_api, 1);
     assert.ok(estado.datos.version_app);
-    assert.equal(estado.datos.version_esquema, 7);
-    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5, 6, 7]);
+    assert.equal(estado.datos.version_esquema, 8);
+    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5, 6, 7, 8]);
     assert.ok(estado.datos.tamano_db_bytes > 0);
     assert.ok(estado.datos.ultimo_backup.nombre.endsWith('.db'));
     assert.ok(estado.datos.ultimo_backup.antiguedad_horas < 1);
@@ -2086,7 +2086,7 @@ test('migración v6 sobre una base v5', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
       const tablas = db.all("SELECT name FROM sqlite_master WHERE type = 'table'").map((t) => t.name);
       for (const tabla of ['menus', 'menu_grupos', 'menu_grupo_productos'])
         assert.ok(tablas.includes(tabla), `falta la tabla ${tabla}`);
@@ -2650,7 +2650,7 @@ test('informes por fechas: menú, suplemento, descuento, mixto y rectificativo c
     const detalle = await csv('/informes/periodo/tickets.csv?desde=2026-11-01&hasta=2026-11-30', admin);
     const filas = detalle.texto.trim().split('\r\n').slice(1);
     assert.equal(filas.length, 3, 'dos tickets y un rectificativo, sin el de octubre');
-    const sumaDetalle = filas.reduce((s, f) => s + Math.round(Number(f.split(';')[8].replace(',', '.')) * 100), 0);
+    const sumaDetalle = filas.reduce((s, f) => s + Math.round(Number(f.split(';')[9].replace(',', '.')) * 100), 0);
     assert.equal(sumaDetalle, inf.ventas_netas);
     assert.match(detalle.texto, /Rectificativo/);
     assert.equal((await csv('/informes/periodo/tickets.csv?desde=2026-11-01&hasta=2026-11-30', camarero)).estado, 403);
@@ -2708,4 +2708,126 @@ test('precio libre: cualquier artículo de la mesa, pendiente o enviado', async 
   r = await api('POST', `/pedidos/${p.id}/cobrar`, { pagos: [{ metodo_pago_id: efectivo.id }] }, tokenCamarero);
   assert.equal(r.estado, 200);
   assert.equal((await api('PATCH', `/pedidos/${p.id}/lineas/${linea.id}`, { precio: 1 })).estado, 409);
+});
+
+
+test('precios por zona: recargo, precio propio, menú, mover e informe por zona', async () => {
+  const srv2 = await crearServidor({ ficheroDb: ':memory:', puerto: 0, host: '127.0.0.1', log: () => {} });
+  const base2 = `http://127.0.0.1:${srv2.puerto}/api`;
+  const api2 = async (metodo, ruta, cuerpo, token) => {
+    const r = await fetch(base2 + ruta, {
+      method: metodo,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+    });
+    return { estado: r.status, datos: await r.json().catch(() => ({})) };
+  };
+  try {
+    const admin = (await api2('POST', '/auth/login', { pin: '1234' }, null)).datos.token;
+    const camarero = (await api2('POST', '/auth/login', { pin: '1111' }, null)).datos.token;
+    const sala = (await api2('GET', '/sala', null, admin)).datos;
+    const salon = sala.zonas.find((z) => z.nombre === 'Salón');
+    const terraza = sala.zonas.find((z) => z.nombre === 'Terraza');
+    const barra = sala.zonas.find((z) => z.nombre === 'Barra');
+    assert.ok(sala.zonas.every((z) => z.recargo_tipo === 'ninguno'));
+    // Terraza +10 %, Barra +0,30 € por artículo.
+    assert.equal((await api2('PUT', `/zonas/${terraza.id}`, { recargo_tipo: 'porcentaje', recargo_valor: 10 }, camarero)).estado, 403);
+    await api2('PUT', `/zonas/${terraza.id}`, { recargo_tipo: 'porcentaje', recargo_valor: 10 }, admin);
+    await api2('PUT', `/zonas/${barra.id}`, { recargo_tipo: 'importe', recargo_valor: 30 }, admin);
+    assert.equal((await api2('PUT', `/zonas/${barra.id}`, { recargo_tipo: 'porcentaje', recargo_valor: 999 }, admin)).estado, 400);
+
+    const cat = (await api2('GET', '/catalogo', null, admin)).datos;
+    assert.equal(cat.zonas.find((z) => z.id === terraza.id).recargo_valor, 10);
+    const cafe = cat.productos.find((p) => p.nombre === 'Café solo'); // 1,40 €
+    const ensalada = cat.productos.find((p) => p.nombre === 'Ensalada mixta');
+    const croquetas = cat.productos.find((p) => p.nombre === 'Croquetas caseras');
+    // Precio propio del café en terraza manda sobre el +10 %.
+    let r = await api2('PUT', `/productos/${cafe.id}`, { precios_zona: { [terraza.id]: 280 } }, admin);
+    assert.equal(r.datos.precios_zona[terraza.id], 280);
+    assert.equal(r.datos[`precio_zona_${terraza.id}`], 280);
+
+    const mesaSalon = salon.mesas[0], mesaTerraza = terraza.mesas[0], mesaBarra = barra.mesas[0];
+    const pedirCafe = async (mesa) => {
+      const p = (await api2('POST', '/pedidos', { mesa_id: mesa.id }, camarero)).datos;
+      const rr = await api2('POST', `/pedidos/${p.id}/lineas`, { lineas: [{ producto_id: cafe.id }] }, camarero);
+      return rr.datos;
+    };
+    assert.equal((await pedirCafe(mesaSalon)).total, 140);
+    assert.equal((await pedirCafe(mesaTerraza)).total, 280);
+    assert.equal((await pedirCafe(mesaBarra)).total, 170);
+    // Venta directa: precio normal.
+    const directa = (await api2('POST', '/pedidos', { nombre: 'Directa zona' }, camarero)).datos;
+    r = await api2('POST', `/pedidos/${directa.id}/lineas`, { lineas: [{ producto_id: cafe.id }] }, camarero);
+    assert.equal(r.datos.total, 140);
+    assert.equal(r.datos.zona_id, null);
+
+    // Menú en terraza: +10 % sobre precio cerrado; suplemento intacto.
+    const menu = (await api2('POST', '/menus', {
+      nombre: 'Menú zona', precio: 1000, impuesto_pct: 10, dias: '1,2,3,4,5,6,7',
+      hora_desde: null, hora_hasta: null,
+      grupos: [{ nombre: 'Primero', tiempo: 1, obligatorio: true,
+        productos: [{ producto_id: ensalada.id }, { producto_id: croquetas.id, suplemento: 100 }] }],
+    }, admin)).datos;
+    const grupoId = menu.grupos[0].id;
+    const pMenu = (await api2('POST', '/pedidos', { mesa_id: terraza.mesas[1].id }, camarero)).datos;
+    r = await api2('POST', `/pedidos/${pMenu.id}/menus`, {
+      menu_id: menu.id, elecciones: [{ grupo_id: grupoId, producto_id: croquetas.id }],
+    }, camarero);
+    assert.equal(r.datos.total, 1100 + 100);
+    // Precio propio del menú en terraza manda sobre el recargo.
+    await api2('PUT', `/menus/${menu.id}`, { precios_zona: { [terraza.id]: 1500 } }, admin);
+    const pMenu2 = (await api2('POST', '/pedidos', { mesa_id: terraza.mesas[2].id }, camarero)).datos;
+    r = await api2('POST', `/pedidos/${pMenu2.id}/menus`, {
+      menu_id: menu.id, elecciones: [{ grupo_id: grupoId, producto_id: ensalada.id }],
+    }, camarero);
+    assert.equal(r.datos.total, 1500);
+    // La cuenta anterior no se mueve (snapshot).
+    assert.equal((await api2('GET', `/pedidos/${pMenu.id}`, null, admin)).datos.total, 1200);
+
+    // Mover de salón a terraza: enviada no recalcula, sin enviar sí,
+    // precio libre manda. Previsualización enseña el total antes.
+    const origen = (await api2('POST', '/pedidos', { mesa_id: salon.mesas[1].id }, camarero)).datos;
+    r = await api2('POST', `/pedidos/${origen.id}/lineas`, { lineas: [{ producto_id: croquetas.id }] }, camarero);
+    const enviada = r.datos.lineas[0];
+    await api2('POST', `/pedidos/${origen.id}/enviar`, {}, camarero);
+    r = await api2('POST', `/pedidos/${origen.id}/lineas`, {
+      lineas: [{ producto_id: croquetas.id }, { producto_id: cafe.id }, { nombre: 'Varios', precio: 500 }],
+    }, camarero);
+    assert.equal(r.datos.total, 850 + 850 + 140 + 500);
+    const previa = (await api2('POST', `/pedidos/${origen.id}/mover/previsualizar`,
+      { mesa_id: terraza.mesas[3].id }, camarero)).datos;
+    // Croquetas sin enviar 850 -> 935 (+10 %); café precio propio 280; varios manual intacto.
+    assert.equal(previa.total_antes, 2340);
+    assert.equal(previa.total_despues, 850 + 935 + 280 + 500);
+    assert.equal(previa.cambios.length, 2);
+    assert.equal((await api2('GET', `/pedidos/${origen.id}`, null, admin)).datos.total, 2340, 'previsualizar no mueve nada');
+    r = await api2('POST', `/pedidos/${origen.id}/mover`, { mesa_id: terraza.mesas[3].id }, camarero);
+    assert.equal(r.datos.total, previa.total_despues);
+    assert.equal(r.datos.zona_nombre, 'Terraza');
+    assert.equal(r.datos.lineas.find((l) => l.id === enviada.id).precio_unitario, 850);
+    // Precio libre puesto a mano sobre línea sin enviar: no recalcula al volver.
+    const lineaCafe = r.datos.lineas.find((l) => l.producto_id === cafe.id);
+    await api2('PATCH', `/pedidos/${origen.id}/lineas/${lineaCafe.id}`, { precio: 999 }, camarero);
+    const previa2 = (await api2('POST', `/pedidos/${origen.id}/mover/previsualizar`,
+      { mesa_id: salon.mesas[1].id }, camarero)).datos;
+    assert.ok(!previa2.cambios.some((c) => c.linea_id === lineaCafe.id));
+    assert.ok(previa2.cambios.some((c) => c.despues === 850), 'croquetas sin enviar vuelven a precio salón');
+
+    // Informe por zona cuadra con ventas netas.
+    await api2('POST', '/caja/abrir', { fondo_inicial: 0 }, admin);
+    const efectivo = cat.metodos_pago.find((m) => m.tipo === 'efectivo');
+    for (const mesa of [mesaSalon, mesaTerraza, mesaBarra]) {
+      const p = (await api2('GET', '/sala', null, admin)).datos.zonas
+        .flatMap((z) => z.mesas).find((m) => m.id === mesa.id);
+      await api2('POST', `/pedidos/${p.pedido_id}/cobrar`, { pagos: [{ metodo_pago_id: efectivo.id }] }, camarero);
+    }
+    await api2('POST', `/pedidos/${directa.id}/cobrar`, { pagos: [{ metodo_pago_id: efectivo.id }] }, camarero);
+    const hoy = new Date(); const iso = (f) => f.toISOString().slice(0, 10);
+    const inf = (await api2('GET', `/informes/periodo?desde=${iso(hoy)}&hasta=${iso(hoy)}`, null, admin)).datos;
+    assert.equal(inf.por_zona.reduce((s, z) => s + z.total, 0), inf.ventas_netas);
+    assert.deepEqual(inf.por_zona.find((z) => z.nombre === 'Terraza'), { nombre: 'Terraza', tickets: 1, total: 280 });
+    assert.deepEqual(inf.por_zona.find((z) => z.nombre === 'Venta directa'), { nombre: 'Venta directa', tickets: 1, total: 140 });
+  } finally {
+    await srv2.cerrar();
+  }
 });

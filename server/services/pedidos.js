@@ -1,5 +1,6 @@
 const { err, entero, numero, texto, ahora, validarTiempo, NOMBRES_TIEMPO } = require('../util');
 const { textoTicket, textoComanda, textoCambio } = require('./impresion');
+const { precioProductoZona, precioMenuZona, zonaDePedido } = require('./preciosZona');
 
 const ROLES = { camarero: 1, encargado: 2, admin: 3 };
 const tieneRol = (ctx, rol) => ROLES[ctx.usuario.rol] >= ROLES[rol];
@@ -36,10 +37,12 @@ class ServicioPedidos {
 
   obtener(id) {
     const p = this.db.get(
-      `SELECT p.*, m.nombre AS mesa_nombre, m.zona_id, u.nombre AS usuario_nombre,
+      `SELECT p.*, m.nombre AS mesa_nombre, COALESCE(m.zona_id, p.zona_id) AS zona_id,
+              COALESCE(z.nombre, p.zona_nombre) AS zona_nombre, u.nombre AS usuario_nombre,
               r.serie || '-' || printf('%06d', r.numero) AS rectifica
        FROM pedidos p
        LEFT JOIN mesas m ON m.id = p.mesa_id
+       LEFT JOIN zonas z ON z.id = m.zona_id
        LEFT JOIN usuarios u ON u.id = p.usuario_id
        LEFT JOIN pedidos r ON r.id = p.rectifica_pedido_id
        WHERE p.id = ?`,
@@ -141,15 +144,18 @@ class ServicioPedidos {
   crear(datos, ctx) {
     const mesaId = entero(datos.mesa_id, 'mesa_id', { opcional: true });
     const id = this.db.tx(() => {
+      let zona = { zona_id: null, zona_nombre: null };
       if (mesaId) {
-        const mesa = this.db.get('SELECT id, activa FROM mesas WHERE id = ?', mesaId);
+        const mesa = this.db.get(`SELECT m.id, m.activa, m.zona_id, z.nombre AS zona_nombre
+          FROM mesas m JOIN zonas z ON z.id = m.zona_id WHERE m.id = ?`, mesaId);
+        if (mesa) zona = mesa;
         if (!mesa || !mesa.activa) throw err.noEncontrado('Mesa no encontrada');
         const existente = this.db.get("SELECT id FROM pedidos WHERE mesa_id = ? AND estado = 'abierto'", mesaId);
         if (existente) return existente.id; // ya abierta: se reutiliza
       }
       return this.db.run(
-        'INSERT INTO pedidos (mesa_id, nombre, comensales, usuario_id, dispositivo_id, notas) VALUES (?,?,?,?,?,?)',
-        mesaId,
+        'INSERT INTO pedidos (mesa_id, zona_id, zona_nombre, nombre, comensales, usuario_id, dispositivo_id, notas) VALUES (?,?,?,?,?,?,?,?)',
+        mesaId, zona.zona_id, zona.zona_nombre,
         texto(datos.nombre, 'nombre', { opcional: true, max: 60 }),
         entero(datos.comensales, 'comensales', { min: 0, opcional: true }) || 0,
         ctx.usuario.id,
@@ -194,9 +200,10 @@ class ServicioPedidos {
     if (!Array.isArray(lineas) || !lineas.length) throw err.peticion('No hay líneas que añadir');
     this.db.tx(() => {
       this.abierto(id);
+      const zonaId = zonaDePedido(this.db, id).zona_id;
       for (const l of lineas) {
         const cantidad = numero(l.cantidad ?? 1, 'cantidad', { min: 0.001 });
-        let nombre, precio, impuestoPct, productoId = null, impresoraId = null, mods = [], tiempoDefecto = 1;
+        let nombre, precio, impuestoPct, productoId = null, impresoraId = null, mods = [], tiempoDefecto = 1, precioManual = 0;
         if (l.producto_id) {
           const prod = this.db.get(
             `SELECT p.*, i.porcentaje AS iva, f.impresora_id AS impresora_familia, f.tiempo_defecto AS tiempo_familia
@@ -208,7 +215,8 @@ class ServicioPedidos {
           if (!prod.disponible) throw err.conflicto(`Producto agotado: ${prod.nombre}`);
           productoId = prod.id;
           nombre = prod.nombre_corto || prod.nombre;
-          precio = prod.precio_libre ? entero(l.precio, 'precio', { min: 0 }) : prod.precio;
+          precioManual = prod.precio_libre ? 1 : 0;
+          precio = prod.precio_libre ? entero(l.precio, 'precio', { min: 0 }) : precioProductoZona(this.db, prod, zonaId);
           impuestoPct = prod.iva ?? 0;
           impresoraId = prod.impresora_id ?? prod.impresora_familia ?? null;
           tiempoDefecto = prod.tiempo_familia ?? 1;
@@ -216,18 +224,19 @@ class ServicioPedidos {
         } else {
           nombre = texto(l.nombre, 'nombre', { max: 80 });
           precio = entero(l.precio, 'precio', { min: 0 });
+          precioManual = 1;
           impuestoPct = numero(l.impuesto_pct ?? 10, 'impuesto_pct', { min: 0 });
         }
         precio += mods.reduce((s, m) => s + m.precio, 0);
         const tiempo = l.tiempo !== undefined ? validarTiempo(l.tiempo) : tiempoDefecto;
         this.db.run(
           `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct,
-             modificadores_json, notas, impresora_id, tiempo, usuario_id, dispositivo_id)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+             modificadores_json, notas, impresora_id, tiempo, usuario_id, dispositivo_id, precio_manual)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           id, productoId, nombre, cantidad, precio, impuestoPct,
           mods.length ? JSON.stringify(mods) : null,
           texto(l.notas, 'notas', { opcional: true, max: 200 }),
-          impresoraId, tiempo, ctx.usuario.id, ctx.dispositivo_id
+          impresoraId, tiempo, ctx.usuario.id, ctx.dispositivo_id, precioManual
         );
       }
       this.recalcular(id);
@@ -308,9 +317,9 @@ class ServicioPedidos {
         if (precio !== l.precio_unitario) {
           // Elección de menú: precio_unitario ES el suplemento, van juntos.
           if (l.menu_instancia && !l.menu_es_base)
-            this.db.run('UPDATE lineas_pedido SET precio_unitario = ?, suplemento = ? WHERE id = ?', precio, precio, lineaId);
+            this.db.run('UPDATE lineas_pedido SET precio_unitario = ?, suplemento = ?, precio_manual = 1 WHERE id = ?', precio, precio, lineaId);
           else
-            this.db.run('UPDATE lineas_pedido SET precio_unitario = ? WHERE id = ?', precio, lineaId);
+            this.db.run('UPDATE lineas_pedido SET precio_unitario = ?, precio_manual = 1 WHERE id = ?', precio, lineaId);
           this.auditar(ctx, 'cambio_precio', 'linea', lineaId, {
             nombre: l.nombre, cantidad: l.cantidad, antes: l.precio_unitario, despues: precio,
             estado: l.estado, menu_instancia: l.menu_instancia || null,
@@ -516,21 +525,24 @@ class ServicioPedidos {
         ...base, tipo: 'carta', grupo: null, familia: null, puede_cambiar: false,
         motivo: motivo || 'Esta línea no tiene familia de carta: no se puede cambiar por otro plato',
       };
+    const zonaIdCambio = zonaDePedido(this.db, pedidoId).zona_id;
     const opciones = this.db.all(
       `SELECT p.*, i.porcentaje AS impuesto_pct FROM productos p
        LEFT JOIN impuestos i ON i.id = p.impuesto_id
        WHERE p.familia_id = ? AND (p.activo = 1 OR p.id = ?)
        ORDER BY p.orden, p.nombre`,
       actual.familia_id, l.producto_id
-    ).map((p) => ({
+    ).map((p) => {
+      const precioZona = p.precio_libre ? p.precio : precioProductoZona(this.db, p, zonaIdCambio);
+      return {
       producto_id: p.id,
       nombre: p.nombre,
       nombre_corto: p.nombre_corto,
       suplemento: 0,
-      precio: p.precio,
-      precio_unitario_nuevo: p.precio,
-      diferencia_unitaria: p.precio - l.precio_unitario,
-      diferencia: Math.round((p.precio - l.precio_unitario) * cantidadCambiable),
+      precio: precioZona,
+      precio_unitario_nuevo: precioZona,
+      diferencia_unitaria: precioZona - l.precio_unitario,
+      diferencia: Math.round((precioZona - l.precio_unitario) * cantidadCambiable),
       disponible: p.disponible,
       activo: p.activo,
       precio_libre: p.precio_libre,
@@ -538,7 +550,8 @@ class ServicioPedidos {
         'SELECT grupo_id FROM producto_grupos_modificadores WHERE producto_id = ?', p.id
       ).map((r) => r.grupo_id),
       actual: p.id === l.producto_id,
-    }));
+      };
+    });
     return {
       ...base, tipo: 'carta', grupo: null,
       familia: { id: actual.familia_id, nombre: actual.familia_nombre },
@@ -606,7 +619,8 @@ class ServicioPedidos {
         throw err.peticion(`La línea ya es «${l.nombre}»: elige un plato distinto`);
       const precioUnitario = esMenu
         ? suplemento
-        : (prod.precio_libre ? entero(datos?.precio, 'precio', { min: 0 }) : prod.precio)
+        : (prod.precio_libre ? entero(datos?.precio, 'precio', { min: 0 })
+            : precioProductoZona(this.db, prod, zonaDePedido(this.db, pedidoId).zona_id))
           + mods.reduce((s, m) => s + m.precio, 0);
       const cantidadCambio = Math.min(1, l.cantidad);
       const diferencia = Math.round((precioUnitario - l.precio_unitario) * cantidadCambio);
@@ -627,12 +641,12 @@ class ServicioPedidos {
              modificadores_json, notas, impresora_id, estado, anulado_motivo, usuario_id, dispositivo_id,
              creado_en, enviado_en, tiempo, marchado_en, estado_cocina, preparando_en, listo_en, servido_en,
              anulado_en, menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento,
-             menu_grupo_id, cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior)
+             menu_grupo_id, cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior, precio_manual)
            SELECT pedido_id, producto_id, nombre, ?, precio_unitario, impuesto_pct,
              modificadores_json, notas, impresora_id, estado, anulado_motivo, usuario_id, dispositivo_id,
              creado_en, enviado_en, tiempo, marchado_en, estado_cocina, preparando_en, listo_en, servido_en,
              anulado_en, menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento,
-             menu_grupo_id, cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior
+             menu_grupo_id, cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior, precio_manual
            FROM lineas_pedido WHERE id = ?`,
           cantidadCambio, l.id
         ).id;
@@ -643,7 +657,7 @@ class ServicioPedidos {
            menu_grupo_id = ?, estado = 'enviado', estado_cocina = 'pendiente',
            enviado_en = ?, marchado_en = ?, preparando_en = NULL, listo_en = NULL, servido_en = NULL,
            anulado_motivo = NULL, anulado_en = NULL, usuario_id = ?, dispositivo_id = ?,
-           cambio_de_producto_id = ?, cambio_de_nombre = ?, cambio_en = ?, cambio_estado_anterior = ?
+           cambio_de_producto_id = ?, cambio_de_nombre = ?, cambio_en = ?, cambio_estado_anterior = ?, precio_manual = ?
          WHERE id = ?`,
         prod.id, prod.nombre_corto || prod.nombre, precioUnitario, prod.iva ?? 0,
         mods.length ? JSON.stringify(mods) : null, notas,
@@ -651,7 +665,7 @@ class ServicioPedidos {
         esMenu ? suplemento : 0,
         esMenu ? grupo.id : null,
         marca, marca, ctx.usuario.id, ctx.dispositivo_id,
-        l.producto_id, l.nombre, marca, l.estado_cocina,
+        l.producto_id, l.nombre, marca, l.estado_cocina, (!esMenu && prod.precio_libre) ? 1 : 0,
         lineaNuevaId
       );
       this.recalcular(pedidoId);
@@ -872,8 +886,90 @@ class ServicioPedidos {
     return { reimpresas: enviadas.length, comandas, pedido: this.obtener(id) };
   }
 
+  // Precio que tendría una línea en otra zona, o null si no se recalcula:
+  // enviadas a cocina, precio libre/manual y suplementos de menú no se
+  // tocan. La base de un menú solo se recalcula si ninguna elección salió.
+  precioLineaEnZona(l, zonaId) {
+    if (!zonaId || l.estado === 'anulado' || l.precio_manual) return null;
+    if (l.menu_es_base) {
+      const enviada = this.db.get(
+        'SELECT 1 AS x FROM lineas_pedido WHERE menu_instancia = ? AND menu_es_base = 0 AND enviado_en IS NOT NULL',
+        l.menu_instancia);
+      if (enviada || !l.menu_id) return null;
+      const menu = this.db.get('SELECT * FROM menus WHERE id = ?', l.menu_id);
+      return menu ? precioMenuZona(this.db, menu, zonaId) : null;
+    }
+    if (l.menu_instancia || l.estado !== 'pendiente' || !l.producto_id) return null;
+    const prod = this.db.get('SELECT * FROM productos WHERE id = ?', l.producto_id);
+    if (!prod || prod.precio_libre) return null;
+    const mods = l.modificadores_json ? JSON.parse(l.modificadores_json) : [];
+    return precioProductoZona(this.db, prod, zonaId) + mods.reduce((sum, m) => sum + m.precio, 0);
+  }
+
+  // Líneas que viajarían al mover/traspasar (un menú viaja entero).
+  lineasAMover(id, lineas) {
+    if (!lineas) return this.db.all('SELECT * FROM lineas_pedido WHERE pedido_id = ?', id);
+    const ids = new Set(lineas);
+    for (const lid of lineas) {
+      const l = this.db.get('SELECT menu_instancia FROM lineas_pedido WHERE id = ? AND pedido_id = ?', lid, id);
+      if (l?.menu_instancia)
+        for (const x of this.db.all('SELECT id FROM lineas_pedido WHERE menu_instancia = ? AND pedido_id = ?', l.menu_instancia, id))
+          ids.add(x.id);
+    }
+    return [...ids].map((lid) => this.db.get('SELECT * FROM lineas_pedido WHERE id = ? AND pedido_id = ?', lid, id)).filter(Boolean);
+  }
+
+  // Total nuevo antes de confirmar un cambio de mesa/zona: lo sin enviar
+  // se recalcula a la zona destino; lo enviado y el precio libre, no.
+  previsualizarMover(id, datos) {
+    const destinoMesa = entero(datos.mesa_id, 'mesa_id');
+    const lineas = Array.isArray(datos.lineas) && datos.lineas.length ? datos.lineas.map((x) => entero(x, 'línea')) : null;
+    const p = this.abierto(id);
+    if (p.mesa_id === destinoMesa) throw err.peticion('El pedido ya está en esa mesa');
+    const mesa = this.db.get(`SELECT m.*, z.nombre AS zona_nombre FROM mesas m
+      JOIN zonas z ON z.id = m.zona_id WHERE m.id = ? AND m.activa = 1`, destinoMesa);
+    if (!mesa) throw err.noEncontrado('Mesa destino no encontrada');
+    const destino = this.db.get("SELECT * FROM pedidos WHERE mesa_id = ? AND estado = 'abierto'", destinoMesa);
+    const viajan = this.lineasAMover(id, lineas);
+    const cambios = [];
+    let deltaSubtotal = 0;
+    for (const l of viajan) {
+      const nuevo = this.precioLineaEnZona(l, mesa.zona_id);
+      if (nuevo === null || nuevo === l.precio_unitario) continue;
+      cambios.push({ linea_id: l.id, nombre: l.nombre, cantidad: l.cantidad, antes: l.precio_unitario, despues: nuevo });
+      deltaSubtotal += Math.round(nuevo * l.cantidad) - Math.round(l.precio_unitario * l.cantidad);
+    }
+    const subtotalViaja = viajan.filter((l) => l.estado !== 'anulado')
+      .reduce((sum, l) => sum + Math.round(l.precio_unitario * l.cantidad), 0);
+    const pctDestino = destino ? destino.descuento_pct : (lineas ? 0 : p.descuento_pct);
+    const subtotalDestino = (destino ? destino.subtotal : 0) + subtotalViaja + deltaSubtotal;
+    const totalDespues = subtotalDestino - Math.round((subtotalDestino * pctDestino) / 100);
+    const totalAntes = destino ? destino.total + subtotalViaja - Math.round((subtotalViaja * pctDestino) / 100)
+      : (lineas ? subtotalViaja : p.total);
+    return {
+      mesa_destino: destinoMesa, mesa_nombre: mesa.nombre,
+      zona_destino: mesa.zona_nombre, zona_id: mesa.zona_id,
+      destino_ocupado: !!destino, cambios,
+      total_antes: totalAntes, total_despues: totalDespues,
+      diferencia: totalDespues - totalAntes,
+    };
+  }
+
+  recalcarLineasZona(lineas, zonaId) {
+    const cambios = [];
+    for (const l of lineas) {
+      const nuevo = this.precioLineaEnZona(l, zonaId);
+      if (nuevo === null || nuevo === l.precio_unitario) continue;
+      this.db.run('UPDATE lineas_pedido SET precio_unitario = ? WHERE id = ?', nuevo, l.id);
+      cambios.push({ linea_id: l.id, nombre: l.nombre, cantidad: l.cantidad, antes: l.precio_unitario, despues: nuevo });
+    }
+    return cambios;
+  }
+
   // Mueve la cuenta a otra mesa. Si la mesa destino tiene cuenta, se juntan.
   // Con `lineas` solo se trasladan esas líneas (traspaso parcial).
+  // Al cambiar de zona, lo sin enviar se recalcula al precio de la zona
+  // destino; lo enviado a cocina y el precio libre conservan su precio.
   mover(id, datos, ctx) {
     const destinoMesa = entero(datos.mesa_id, 'mesa_id');
     const lineas = Array.isArray(datos.lineas) && datos.lineas.length ? datos.lineas.map((x) => entero(x, 'línea')) : null;
@@ -883,34 +979,28 @@ class ServicioPedidos {
       if (p.mesa_id === destinoMesa) throw err.peticion('El pedido ya está en esa mesa');
       if (this.db.get('SELECT 1 AS x FROM pagos WHERE pedido_id = ?', id) && lineas)
         throw err.conflicto('No se pueden traspasar líneas de una cuenta con pagos a cuenta');
-      const mesa = this.db.get('SELECT id FROM mesas WHERE id = ? AND activa = 1', destinoMesa);
+      const mesa = this.db.get(`SELECT m.*, z.nombre AS zona_nombre FROM mesas m
+        JOIN zonas z ON z.id = m.zona_id WHERE m.id = ? AND m.activa = 1`, destinoMesa);
       if (!mesa) throw err.noEncontrado('Mesa destino no encontrada');
       const destino = this.db.get("SELECT id FROM pedidos WHERE mesa_id = ? AND estado = 'abierto'", destinoMesa);
+      const viajan = this.lineasAMover(id, lineas);
+      const cambiosPrecio = this.recalcarLineasZona(viajan, mesa.zona_id);
 
       if (!destino && !lineas) {
-        this.db.run('UPDATE pedidos SET mesa_id = ?, version = version + 1 WHERE id = ?', destinoMesa, id);
+        this.db.run('UPDATE pedidos SET mesa_id = ?, zona_id = ?, zona_nombre = ?, version = version + 1 WHERE id = ?',
+          destinoMesa, mesa.zona_id, mesa.zona_nombre, id);
         destinoId = id;
+        this.recalcular(destinoId);
       } else {
         destinoId = destino
           ? destino.id
-          : this.db.run('INSERT INTO pedidos (mesa_id, comensales, usuario_id, dispositivo_id) VALUES (?,?,?,?)',
-              destinoMesa, 0, ctx.usuario.id, ctx.dispositivo_id).id;
+          : this.db.run(`INSERT INTO pedidos (mesa_id, zona_id, zona_nombre, comensales, usuario_id, dispositivo_id)
+              VALUES (?,?,?,?,?,?)`, destinoMesa, mesa.zona_id, mesa.zona_nombre, 0, ctx.usuario.id, ctx.dispositivo_id).id;
+        if (destino)
+          this.db.run('UPDATE pedidos SET zona_id = ?, zona_nombre = ? WHERE id = ?', mesa.zona_id, mesa.zona_nombre, destinoId);
         if (lineas) {
-          // Un menú viaja entero: seleccionar una elección (o la base)
-          // traspasa toda su instancia, incluidas elecciones anuladas.
-          const ids = new Set(lineas);
-          for (const lid of lineas) {
-            const l = this.db.get(
-              'SELECT menu_instancia FROM lineas_pedido WHERE id = ? AND pedido_id = ?', lid, id
-            );
-            if (l?.menu_instancia)
-              for (const x of this.db.all(
-                'SELECT id FROM lineas_pedido WHERE menu_instancia = ? AND pedido_id = ?',
-                l.menu_instancia, id
-              )) ids.add(x.id);
-          }
-          for (const lid of ids)
-            this.db.run('UPDATE lineas_pedido SET pedido_id = ? WHERE id = ? AND pedido_id = ?', destinoId, lid, id);
+          for (const l of viajan)
+            this.db.run('UPDATE lineas_pedido SET pedido_id = ? WHERE id = ? AND pedido_id = ?', destinoId, l.id, id);
         } else {
           this.db.run('UPDATE lineas_pedido SET pedido_id = ? WHERE pedido_id = ?', destinoId, id);
           this.db.run('UPDATE pagos SET pedido_id = ? WHERE pedido_id = ?', destinoId, id);
@@ -919,9 +1009,12 @@ class ServicioPedidos {
         this.recalcular(destinoId);
         const quedan = this.db.get('SELECT COUNT(*) AS n FROM lineas_pedido WHERE pedido_id = ?', id).n;
         if (!quedan && !this.db.get('SELECT 1 AS x FROM pagos WHERE pedido_id = ?', id)) this.db.run('DELETE FROM pedidos WHERE id = ?', id);
-        else this.recalcular(id);
+        else { this.recalcular(id); this.comprobarPagado(id); }
       }
-      this.auditar(ctx, 'mover', 'pedido', id, { mesa_destino: destinoMesa, lineas });
+      this.comprobarPagado(destinoId);
+      this.auditar(ctx, 'mover', 'pedido', id, {
+        mesa_destino: destinoMesa, zona_destino: mesa.zona_nombre, lineas, cambios_precio: cambiosPrecio,
+      });
     });
     this.notificar(id, destinoId);
     return this.obtener(destinoId);
@@ -1031,7 +1124,8 @@ class ServicioPedidos {
       throw err.conflicto('Esta cuenta ya tiene pagos a cuenta: termina de cobrarla entera');
     const nombreMesa = original.mesa_id ? this.db.get('SELECT nombre FROM mesas WHERE id = ?', original.mesa_id).nombre : null;
     const nuevoId = this.db.run(
-      'INSERT INTO pedidos (mesa_id, nombre, usuario_id, dispositivo_id, descuento_pct, abierto_en) VALUES (NULL,?,?,?,?,?)',
+      'INSERT INTO pedidos (mesa_id, zona_id, zona_nombre, nombre, usuario_id, dispositivo_id, descuento_pct, abierto_en) VALUES (NULL,?,?,?,?,?,?,?)',
+      original.zona_id ?? null, original.zona_nombre ?? null,
       nombreMesa ? `Mesa ${nombreMesa} (dividida)` : `${original.nombre || 'Venta'} (dividida)`,
       original.usuario_id, ctx.dispositivo_id, original.descuento_pct, original.abierto_en
     ).id;
@@ -1066,12 +1160,12 @@ class ServicioPedidos {
              notas, impresora_id, tiempo, estado, estado_cocina, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en,
              preparando_en, listo_en, servido_en, anulado_en,
              menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
-             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior)
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior, precio_manual)
            SELECT ?, producto_id, nombre, ?, precio_unitario, impuesto_pct, modificadores_json, notas, impresora_id, tiempo, estado,
              estado_cocina, usuario_id, dispositivo_id, creado_en, enviado_en, marchado_en,
              preparando_en, listo_en, servido_en, anulado_en,
              menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
-             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior, precio_manual
            FROM lineas_pedido WHERE id = ?`,
           nuevoId, cant, l.id
         );
@@ -1138,8 +1232,9 @@ class ServicioPedidos {
       if (p.rectifica_pedido_id) throw err.conflicto('No se puede rectificar un ticket rectificativo');
       if (this.db.get('SELECT 1 AS x FROM pedidos WHERE rectifica_pedido_id = ?', id)) throw err.conflicto('Este ticket ya fue rectificado');
       const nid = this.db.run(
-        `INSERT INTO pedidos (mesa_id, nombre, usuario_id, dispositivo_id, descuento_pct, rectifica_pedido_id, notas, anulado_motivo)
-         VALUES (NULL, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO pedidos (mesa_id, zona_id, zona_nombre, nombre, usuario_id, dispositivo_id, descuento_pct, rectifica_pedido_id, notas, anulado_motivo)
+         VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        p.zona_id ?? null, p.zona_nombre ?? null,
         `Devolución ${p.serie}-${p.numero}`, ctx.usuario.id, ctx.dispositivo_id, p.descuento_pct, id,
         texto(datos.motivo, 'motivo', { opcional: true }), texto(datos.motivo, 'motivo', { opcional: true })
       ).id;
@@ -1149,10 +1244,10 @@ class ServicioPedidos {
         `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario, impuesto_pct, modificadores_json,
            notas, tiempo, estado, estado_cocina, usuario_id, dispositivo_id, enviado_en, marchado_en, servido_en,
            menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
-             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior)
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior, precio_manual)
          SELECT ?, producto_id, nombre, -cantidad, precio_unitario, impuesto_pct, modificadores_json, notas, tiempo, 'enviado', 'servido', ?, ?, enviado_en, marchado_en, servido_en,
            menu_instancia, menu_id, menu_nombre, menu_grupo_nombre, menu_es_base, suplemento, menu_grupo_id,
-             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior
+             cambio_de_producto_id, cambio_de_nombre, cambio_en, cambio_estado_anterior, precio_manual
          FROM lineas_pedido WHERE pedido_id = ? AND estado != 'anulado'`,
         nid, ctx.usuario.id, ctx.dispositivo_id, id
       );

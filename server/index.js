@@ -11,6 +11,7 @@ const { Eventos } = require('./eventos');
 const { Impresion } = require('./services/impresion');
 const { ServicioPedidos, exigirRol } = require('./services/pedidos');
 const { ServicioMenus } = require('./services/menus');
+const { preciosZonaDe } = require('./services/preciosZona');
 const { ServicioCaja } = require('./services/caja');
 const { ServicioInformes } = require('./services/informes');
 const { ServicioCocina } = require('./services/cocina');
@@ -219,7 +220,10 @@ async function crearServidor({
         : db.all(`SELECT * FROM ${tabla} WHERE ${activo} = 1 ORDER BY ${orden}`);
     const productos = sel('productos', 'activo', 'orden, nombre');
     const rel = db.all('SELECT producto_id, grupo_id FROM producto_grupos_modificadores');
-    for (const p of productos) p.grupos_modificadores = rel.filter((r) => r.producto_id === p.id).map((r) => r.grupo_id);
+    for (const p of productos) {
+      p.grupos_modificadores = rel.filter((r) => r.producto_id === p.id).map((r) => r.grupo_id);
+      p.precios_zona = preciosZonaDe(db, 'producto_precios_zona', 'producto_id', p.id);
+    }
     res.json({
       generado_en: db.get("SELECT datetime('now','localtime') AS t").t,
       incremental: !!desde,
@@ -229,6 +233,7 @@ async function crearServidor({
       modificadores: sel('modificadores', 'activo', 'grupo_id, orden, nombre'),
       impuestos: sel('impuestos', 'activo', 'porcentaje'),
       metodos_pago: sel('metodos_pago', 'activo', 'orden, nombre'),
+      zonas: sel('zonas', 'activa', 'orden, nombre'),
       // Menús activos con grupos/productos y disponible_ahora; en
       // incremental, los cambiados desde `desde` (incluidos desactivados).
       menus: menus.listarCatalogo(desde || null),
@@ -290,6 +295,7 @@ async function crearServidor({
     res.json(pedidos.eliminarLinea(entero(req.params.linea, 'linea'), req.query.motivo || req.body?.motivo, req.ctx)));
   api.post('/pedidos/:id/enviar', async (req, res) => res.json(await pedidos.enviarCocina(id(req), req.ctx, req.body || {})));
   api.post('/pedidos/:id/marchar', async (req, res) => res.json(await pedidos.marchar(id(req), req.body || {}, req.ctx)));
+  api.post('/pedidos/:id/mover/previsualizar', (req, res) => res.json(pedidos.previsualizarMover(id(req), req.body || {})));
   api.post('/pedidos/:id/mover', (req, res) => res.json(pedidos.mover(id(req), req.body || {}, req.ctx)));
   api.post('/pedidos/:id/cuenta', async (req, res) => res.json(await pedidos.imprimirCuenta(id(req), req.ctx)));
   api.post('/pedidos/:id/cobrar', async (req, res) => res.json(await pedidos.cobrar(id(req), req.body || {}, req.ctx)));

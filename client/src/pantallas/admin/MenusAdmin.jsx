@@ -40,7 +40,7 @@ export default function MenusAdmin() {
 
   const nuevo = () => setEditando({
     id: null, nombre: '', precio: '14,50', impuesto_pct: 10, activo: 1,
-    dias: [1, 2, 3, 4, 5], todoElDia: false, hora_desde: '13:00', hora_hasta: '16:00', orden: 0,
+    dias: [1, 2, 3, 4, 5], todoElDia: false, hora_desde: '13:00', hora_hasta: '16:00', orden: 0, precios_zona: {},
     grupos: GRUPOS_DEFECTO.map(grupoVacio),
   });
 
@@ -51,6 +51,7 @@ export default function MenusAdmin() {
     todoElDia: !m.hora_desde || !m.hora_hasta,
     hora_desde: m.hora_desde || '13:00', hora_hasta: m.hora_hasta || '16:00',
     orden: m.orden || 0,
+    precios_zona: Object.fromEntries(Object.entries(m.precios_zona || {}).map(([z, v]) => [z, eurosSin(v)])),
     grupos: (m.grupos || []).map(grupoVacio),
   });
 
@@ -158,6 +159,9 @@ function EditorMenu({ menu: inicial, onCerrar, onGuardado, onDuplicar }) {
       hora_desde: d.todoElDia ? null : d.hora_desde,
       hora_hasta: d.todoElDia ? null : d.hora_hasta,
       orden: Number(d.orden) || 0,
+      precios_zona: Object.fromEntries((catalogo.zonas || []).map((z) => [
+        z.id, d.precios_zona?.[z.id] === '' || d.precios_zona?.[z.id] == null ? null : aCentimos(d.precios_zona[z.id]),
+      ])),
       grupos: d.grupos.map((g, i) => ({
         nombre: g.nombre.trim(), tiempo: Number(g.tiempo), obligatorio: g.obligatorio ? 1 : 0, orden: i,
         productos: g.productos.map((p, j) => ({
@@ -268,6 +272,18 @@ function EditorMenu({ menu: inicial, onCerrar, onGuardado, onDuplicar }) {
             <small className="texto-suave">La hora de fin no se incluye (13:00–16:00 deja de ofrecerse a las 16:00).</small>
           </div>
         </div>
+
+        <div className="editor-menu-fila">
+          {(catalogo.zonas || []).map((z) => (
+            <label key={z.id} className="form-campo">
+              <span className="form-etiqueta">Precio en {z.nombre} (€)</span>
+              <input className="campo" inputMode="decimal" placeholder="Vacío = recargo de zona"
+                value={d.precios_zona?.[z.id] ?? ''}
+                onChange={(e) => set({ precios_zona: { ...(d.precios_zona || {}), [z.id]: e.target.value } })} />
+            </label>
+          ))}
+        </div>
+        <small className="texto-suave">Precio propio del menú por zona; vacío aplica el recargo de la zona. Los suplementos no cambian.</small>
 
         <h3 className="editor-menu-titulo">Grupos del menú (una elección por grupo)</h3>
         {d.grupos.map((g, i) => (

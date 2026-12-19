@@ -68,11 +68,13 @@ Respuesta:
   "generado_en": "2026-12-10 19:00:00",
   "familias": [{ "id", "nombre", "color", "orden", "impresora_id", "tiempo_defecto", "activa" }],
   "productos": [{ "id", "familia_id", "nombre", "nombre_corto", "precio", "impuesto_id", "color",
-                  "codigo_barras", "precio_libre", "disponible", "orden", "activo", "grupos_modificadores": [1, 3] }],
+                  "codigo_barras", "precio_libre", "disponible", "orden", "activo", "grupos_modificadores": [1, 3],
+                  "precios_zona": { "2": 280 } }],
   "grupos_modificadores": [{ "id", "nombre", "obligatorio", "multiple", "orden", "activo" }],
   "modificadores": [{ "id", "grupo_id", "nombre", "precio", "orden", "activo" }],
   "impuestos": [...], "metodos_pago": [{ "id", "nombre", "tipo": "efectivo|tarjeta|otro" }],
-  "menus": [{ "id", "nombre", "precio", "impuesto_pct", "dias", "hora_desde", "hora_hasta",
+  "zonas": [{ "id", "nombre", "orden", "activa", "recargo_tipo": "ninguno|porcentaje|importe", "recargo_valor" }],
+  "menus": [{ "id", "nombre", "precio", "precios_zona": { "2": 1500 }, "impuesto_pct", "dias", "hora_desde", "hora_hasta",
               "disponible_ahora", "grupos": [{ "id", "nombre", "tiempo", "obligatorio",
               "productos": [{ "producto_id", "nombre", "precio", "disponible", "suplemento" }] }] }]
 }
@@ -87,6 +89,18 @@ Estrategia recomendada para el comandero:
 pero no se puede pedir. Añadirlo a un pedido (o aumentar la cantidad de una línea suya) responde
 **409** `conflicto` con un mensaje tipo «Producto agotado: Lubina del día». Cambiar `disponible`
 es `PUT /api/productos/:id` con `{ "disponible": 0 }` y requiere rol encargado.
+
+**Precios por zona:** `zonas[].recargo_tipo/recargo_valor` es el recargo de la
+zona (`porcentaje`: p. ej. `10` = +10 %; `importe`: céntimos por artículo).
+`precios_zona` de un producto o menú es su precio propio por zona
+(`{ zona_id: céntimos }`) y manda sobre el recargo; sin precio propio se
+aplica el recargo y sin recargo, el precio normal. El servidor cobra el
+precio de la zona de la mesa al añadir la línea (snapshot en
+`precio_unitario`); la venta directa va a precio normal y el precio libre
+(`precio_manual: 1` en la línea) manda sobre la zona. Se configura con
+`PUT /api/zonas/:id { recargo_tipo, recargo_valor }`,
+`PUT /api/productos/:id { precios_zona: { "2": 280 } }` (null quita el
+precio propio) y `PUT /api/menus/:id { precios_zona: {...} }`, encargado.
 
 `menus` trae los menús del día activos con sus grupos (ver «Menús del día»); en una descarga
 incremental trae solo los cambiados desde `desde`, incluidos los desactivados (`activo: 0`).
@@ -128,8 +142,13 @@ POST  /api/pedidos/:id/enviar     marca lo pendiente como enviado e imprime las 
                                    { tiempos: [0, 1] } envía solo esos tiempos; { tiempo: 2 } solo ese
 POST  /api/pedidos/:id/marchar    { tiempo: 2 }  marcha ese tiempo: envía solo sus líneas pendientes
                                    e imprime su comanda; si no hay nada, { marchadas: 0, mensaje } sin imprimir
+POST  /api/pedidos/:id/mover/previsualizar { mesa_id, lineas? }
+                                  → { zona_destino, cambios: [{linea_id, nombre, antes, despues}],
+                                      total_antes, total_despues } sin mover nada
 POST  /api/pedidos/:id/mover      { mesa_id }            mueve, o junta si la mesa destino está ocupada
                                   { mesa_id, lineas: [ids] }  traspasa solo esas líneas
+                                  (al cambiar de zona, lo sin enviar se recalcula al precio de la
+                                  zona destino; lo enviado y el precio libre conservan su precio)
 POST  /api/pedidos/:id/cuenta     marca "cuenta pedida" e imprime la proforma
 POST  /api/pedidos/:id/cobrar     ver más abajo
 POST  /api/pedidos/:id/anular     { motivo }
@@ -531,15 +550,15 @@ a `hasta` → 400. El informe trae `ventas_brutas` (antes de descuentos),
 `descuentos`, `rectificativos {n,total}`, `ventas_netas`, `tickets`,
 `ticket_medio`, `comensales`, `por_metodo`, `mixtos {n,total}` (tickets con
 más de una forma de pago), `por_impuesto` (base y cuota por tipo),
-`por_familia`, `por_producto` y `anulaciones {cuentas, importe_cuentas,
+`por_zona` (zona de venta de cada ticket; venta directa aparte, suma las ventas netas), `por_familia`, `por_producto` y `anulaciones {cuentas, importe_cuentas,
 lineas}`. Todo en céntimos y cuadrando con los tickets: el descuento de cada
 cuenta se reparte entre sus líneas por resto mayor y los menús cuentan una
 vez por su precio cerrado (cada elección solo suma unidades y su suplemento).
 
 Los CSV van en formato Excel español (punto y coma, coma decimal, BOM):
-`resumen.csv` con el resumen, IVA, formas de pago, familias y productos;
+`resumen.csv` con el resumen, IVA, formas de pago, zonas, familias y productos;
 `tickets.csv` con una fila por ticket/rectificativo (número, fecha, mesa/alias,
-subtotal, descuento, total, base y cuota de IVA, formas de pago y usuario).
+zona, subtotal, descuento, total, base y cuota de IVA, formas de pago y usuario).
 Cada descarga se audita como `exportar_informe` con el periodo y el tipo.
 
 ## Tiempo real (WebSocket)

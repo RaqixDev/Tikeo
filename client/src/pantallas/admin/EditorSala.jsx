@@ -2,6 +2,7 @@ import { useRef, useState, useEffect } from 'react';
 import { get, post, put, del } from '../../api';
 import { useUI } from '../../componentes/ui';
 import { Campo } from './Mantenimiento';
+import { euros, aCentimos } from '../../util';
 
 const FORMAS = [{ valor: 'cuadrada', texto: 'Cuadrada' }, { valor: 'redonda', texto: 'Redonda' }, { valor: 'rectangular', texto: 'Rectangular' }];
 
@@ -11,6 +12,7 @@ export default function EditorSala() {
   const [mesas, setMesas] = useState([]);
   const [zonaId, setZonaId] = useState(null);
   const [sel, setSel] = useState(null);
+  const [recargo, setRecargo] = useState(null); // { tipo, valor } en edición de la zona
   const plano = useRef();
   const arrastre = useRef(null);
 
@@ -24,6 +26,21 @@ export default function EditorSala() {
 
   if (!zonas) return <div className="cargando">Cargando…</div>;
   const zona = zonas.find((z) => z.id === zonaId);
+  const recargoActual = recargo && recargo.zonaId === zonaId ? recargo
+    : zona ? { zonaId, tipo: zona.recargo_tipo || 'ninguno',
+        valor: zona.recargo_tipo === 'importe' ? (zona.recargo_valor / 100).toFixed(2).replace('.', ',')
+          : String(zona.recargo_valor || '') } : null;
+  const guardarRecargo = async () => {
+    try {
+      const valor = recargoActual.tipo === 'ninguno' ? 0
+        : recargoActual.tipo === 'importe' ? aCentimos(recargoActual.valor)
+        : Number(String(recargoActual.valor).replace(',', '.')) || 0;
+      await put(`/zonas/${zona.id}`, { recargo_tipo: recargoActual.tipo, recargo_valor: valor });
+      setRecargo(null);
+      await cargar();
+      ui.aviso(valor ? `Recargo de ${zona.nombre} guardado` : `${zona.nombre} sin recargo`, 'ok');
+    } catch (e) { ui.error(e); }
+  };
   const mesasZona = mesas.filter((m) => m.zona_id === zonaId);
   const mesaSel = mesas.find((m) => m.id === sel);
 
@@ -139,6 +156,20 @@ export default function EditorSala() {
           <button className="btn btn-primario btn-bloque" onClick={nuevaMesa}>＋ Añadir mesa</button>
           <button className="btn btn-bloque" onClick={renombrarZona}>Renombrar zona</button>
           <button className="btn btn-bloque btn-peligro" onClick={borrarZona}>Eliminar zona</button>
+          <div className="tarjeta form">
+            <h3>Precios en {zona.nombre}</h3>
+            <Campo def={{ etiqueta: 'Recargo de zona', tipo: 'select', opcional: false, opciones: [
+              { valor: 'ninguno', texto: 'Sin recargo' },
+              { valor: 'porcentaje', texto: 'Porcentaje (%)' },
+              { valor: 'importe', texto: 'Importe por artículo (€)' },
+            ], ayuda: 'Vale para toda la carta y los menús. Un producto o menú con precio propio en esta zona manda sobre el recargo. Las cuentas abiertas no se mueven.' }}
+              valor={recargoActual.tipo} onCambio={(v) => setRecargo({ ...recargoActual, tipo: v })} />
+            {recargoActual.tipo !== 'ninguno' && (
+              <Campo def={{ etiqueta: recargoActual.tipo === 'porcentaje' ? 'Recargo (%)' : 'Recargo por artículo (€)' }}
+                valor={recargoActual.valor} onCambio={(v) => setRecargo({ ...recargoActual, valor: v })} />
+            )}
+            <button className="btn btn-primario btn-bloque" onClick={guardarRecargo}>Guardar recargo</button>
+          </div>
         </>}
         {mesaSel && (
           <div className="tarjeta form">
