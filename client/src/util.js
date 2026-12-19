@@ -59,3 +59,17 @@ export function useReloj(ms = 30000) {
 
 export const esEncargado = (u) => u && (u.rol === 'admin' || u.rol === 'encargado');
 export const esAdmin = (u) => u && u.rol === 'admin';
+
+// Precio final en una zona: precio propio si lo hay; si no, recargo de
+// zona (% o céntimos); sin zona (venta directa), precio normal. Espejo
+// de server/services/preciosZona.js: la ficha enseña lo que se cobra.
+export function precioEnZona(item, zona) {
+  if (!item || !zona) return item?.precio ?? 0;
+  const propio = item.precios_zona?.[zona.id];
+  if (propio !== undefined && propio !== null) return propio;
+  if (!zona.recargo_tipo || zona.recargo_tipo === 'ninguno' || !zona.recargo_valor) return item.precio;
+  const nuevo = zona.recargo_tipo === 'porcentaje'
+    ? Math.round(item.precio * (1 + zona.recargo_valor / 100))
+    : item.precio + Math.round(zona.recargo_valor);
+  return Math.max(0, nuevo);
+}

@@ -410,6 +410,38 @@ const MIGRACIONES = [
       CREATE INDEX idx_lineas_cambio ON lineas_pedido(cambio_en);
     `,
   },
+  {
+    version: 8,
+    nombre: 'precios por zona',
+    // Recargo de zona (% o céntimos por artículo) y precio propio opcional
+    // por producto/menú y zona. La línea sigue guardando su precio copia;
+    // precio_manual marca el precio libre puesto a mano, que manda sobre
+    // la zona y no se recalcula al mover la cuenta. pedidos.zona_* es la
+    // foto de la zona de venta para informes (NULL = venta directa).
+    sql: `
+      ALTER TABLE zonas ADD COLUMN recargo_tipo TEXT NOT NULL DEFAULT 'ninguno'
+        CHECK (recargo_tipo IN ('ninguno','porcentaje','importe'));
+      ALTER TABLE zonas ADD COLUMN recargo_valor REAL NOT NULL DEFAULT 0;
+      CREATE TABLE producto_precios_zona (
+        producto_id INTEGER NOT NULL REFERENCES productos(id) ON DELETE CASCADE,
+        zona_id INTEGER NOT NULL REFERENCES zonas(id) ON DELETE CASCADE,
+        precio INTEGER NOT NULL CHECK (precio >= 0),
+        PRIMARY KEY (producto_id, zona_id)
+      );
+      CREATE TABLE menu_precios_zona (
+        menu_id INTEGER NOT NULL REFERENCES menus(id) ON DELETE CASCADE,
+        zona_id INTEGER NOT NULL REFERENCES zonas(id) ON DELETE CASCADE,
+        precio INTEGER NOT NULL CHECK (precio >= 0),
+        PRIMARY KEY (menu_id, zona_id)
+      );
+      ALTER TABLE pedidos ADD COLUMN zona_id INTEGER REFERENCES zonas(id) ON DELETE SET NULL;
+      ALTER TABLE pedidos ADD COLUMN zona_nombre TEXT;
+      UPDATE pedidos SET zona_id = (SELECT m.zona_id FROM mesas m WHERE m.id = pedidos.mesa_id),
+        zona_nombre = (SELECT z.nombre FROM mesas m JOIN zonas z ON z.id = m.zona_id WHERE m.id = pedidos.mesa_id)
+        WHERE mesa_id IS NOT NULL;
+      ALTER TABLE lineas_pedido ADD COLUMN precio_manual INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 module.exports = { MIGRACIONES };

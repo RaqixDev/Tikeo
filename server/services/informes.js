@@ -73,10 +73,11 @@ class ServicioInformes {
   // el resumen suma.
   ticketsPeriodo(periodo) {
     const pedidos = this.db.all(
-      `SELECT p.*, m.nombre AS mesa_nombre, u.nombre AS usuario_nombre,
+      `SELECT p.*, m.nombre AS mesa_nombre, COALESCE(p.zona_nombre, z.nombre) AS zona_nombre, u.nombre AS usuario_nombre,
               r.serie AS rectifica_serie, r.numero AS rectifica_numero
        FROM pedidos p
        LEFT JOIN mesas m ON m.id = p.mesa_id
+       LEFT JOIN zonas z ON z.id = m.zona_id
        LEFT JOIN usuarios u ON u.id = p.usuario_id
        LEFT JOIN pedidos r ON r.id = p.rectifica_pedido_id
        WHERE p.estado = 'cobrado' AND p.cerrado_en >= ? AND p.cerrado_en < ?
@@ -137,6 +138,7 @@ class ServicioInformes {
         numero: p.serie && p.numero != null ? `${p.serie}-${String(p.numero).padStart(6, '0')}` : '',
         fecha: p.cerrado_en,
         mesa: p.mesa_nombre ? `Mesa ${p.mesa_nombre}` : (p.nombre || 'Venta directa'),
+        zona: p.zona_nombre || 'Venta directa',
         rectificativo: !!p.rectifica_pedido_id,
         rectifica: p.rectifica_serie && p.rectifica_numero != null
           ? `${p.rectifica_serie}-${String(p.rectifica_numero).padStart(6, '0')}` : '',
@@ -197,6 +199,15 @@ class ServicioInformes {
         .sort((a, b) => b.total - a.total || a.nombre.localeCompare(b.nombre));
     };
 
+    const porZonaMap = new Map();
+    for (const t of tickets) {
+      if (!porZonaMap.has(t.zona)) porZonaMap.set(t.zona, { nombre: t.zona, tickets: 0, total: 0 });
+      const g = porZonaMap.get(t.zona);
+      if (!t.rectificativo) g.tickets += 1;
+      g.total += t.total;
+    }
+    const porZona = [...porZonaMap.values()].sort((a, b) => b.total - a.total || a.nombre.localeCompare(b.nombre));
+
     const cuentasAnuladas = this.db.get(
       `SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total FROM pedidos
        WHERE estado = 'anulado' AND cerrado_en >= ? AND cerrado_en < ?`,
@@ -221,6 +232,7 @@ class ServicioInformes {
       por_metodo: [...porMetodo.values()].sort((a, b) => b.total - a.total),
       mixtos: { n: mixtos.length, total: mixtos.reduce((s, t) => s + t.total, 0) },
       por_impuesto: [...porImpuesto.values()].sort((a, b) => a.pct - b.pct),
+      por_zona: porZona,
       por_familia: agrupar((l) => l.familia),
       por_producto: agrupar((l) => l.nombre),
       anulaciones: {
@@ -256,6 +268,9 @@ class ServicioInformes {
     for (const m of inf.por_metodo) r.push(filaCsv([m.nombre, m.n, eurosCsv(m.total)]));
     if (inf.mixtos.n) r.push(filaCsv(['De ellos, tickets con pago mixto', inf.mixtos.n, eurosCsv(inf.mixtos.total)]));
     r.push('');
+    r.push(filaCsv(['Zona', 'Tickets', 'Importe']));
+    for (const z of inf.por_zona) r.push(filaCsv([z.nombre, z.tickets, eurosCsv(z.total)]));
+    r.push('');
     r.push(filaCsv(['Familia', 'Unidades', 'Importe']));
     for (const f of inf.por_familia) r.push(filaCsv([f.nombre, String(f.unidades).replace('.', ','), eurosCsv(f.total)]));
     r.push('');
@@ -270,11 +285,11 @@ class ServicioInformes {
     exigirRol(ctx, 'encargado', 'exportar informes por fechas');
     const periodo = validarPeriodo(query);
     const tickets = this.ticketsPeriodo(periodo);
-    const r = [filaCsv(['Ticket', 'Fecha', 'Mesa/Alias', 'Tipo', 'Rectifica', 'Comensales',
+    const r = [filaCsv(['Ticket', 'Fecha', 'Mesa/Alias', 'Zona', 'Tipo', 'Rectifica', 'Comensales',
       'Subtotal', 'Descuento', 'Total', 'Base IVA', 'Cuota IVA', 'Formas de pago', 'Usuario'])];
     for (const t of tickets)
       r.push(filaCsv([
-        t.numero, t.fecha, t.mesa, t.rectificativo ? 'Rectificativo' : 'Ticket', t.rectifica,
+        t.numero, t.fecha, t.mesa, t.zona, t.rectificativo ? 'Rectificativo' : 'Ticket', t.rectifica,
         t.comensales, eurosCsv(t.subtotal), eurosCsv(t.descuento), eurosCsv(t.total),
         eurosCsv(t.base), eurosCsv(t.cuota),
         t.pagos.map((pg) => `${pg.nombre}: ${eurosCsv(pg.importe)}`).join(' + '),

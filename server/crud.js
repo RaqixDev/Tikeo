@@ -1,6 +1,7 @@
 // CRUD genérico para las tablas de mantenimiento (catálogo, sala, configuración).
 const { err, entero, numero, texto, bool, hashPin, comprobarPin, validarTiempo } = require('./util');
 const { exigirRol } = require('./services/pedidos');
+const { preciosZonaDe } = require('./services/preciosZona');
 
 const T = {
   texto: (v, n) => texto(v, n, { max: 200 }),
@@ -39,14 +40,38 @@ const TABLAS = {
         if (!mapa.has(r.producto_id)) mapa.set(r.producto_id, []);
         mapa.get(r.producto_id).push(r.grupo_id);
       }
-      for (const f of filas) f.grupos_modificadores = mapa.get(f.id) || [];
+      for (const f of filas) {
+        f.grupos_modificadores = mapa.get(f.id) || [];
+        f.precios_zona = preciosZonaDe(db, 'producto_precios_zona', 'producto_id', f.id);
+        for (const [zonaId, precio] of Object.entries(f.precios_zona)) f[`precio_zona_${zonaId}`] = precio;
+      }
       return filas;
     },
     alGuardar: (db, id, datos) => {
-      if (!Array.isArray(datos.grupos_modificadores)) return;
-      db.run('DELETE FROM producto_grupos_modificadores WHERE producto_id = ?', id);
-      for (const g of datos.grupos_modificadores)
-        db.run('INSERT OR IGNORE INTO producto_grupos_modificadores (producto_id, grupo_id) VALUES (?,?)', id, entero(g, 'grupo'));
+      if (Array.isArray(datos.grupos_modificadores)) {
+        db.run('DELETE FROM producto_grupos_modificadores WHERE producto_id = ?', id);
+        for (const g of datos.grupos_modificadores)
+          db.run('INSERT OR IGNORE INTO producto_grupos_modificadores (producto_id, grupo_id) VALUES (?,?)', id, entero(g, 'grupo'));
+      }
+      // Precio propio por zona: { zona_id: céntimos|null } o campos
+      // precio_zona_<id> del formulario. Vacío/null = sin precio propio.
+      const precios = {};
+      if (datos.precios_zona && typeof datos.precios_zona === 'object')
+        for (const [z, v] of Object.entries(datos.precios_zona)) precios[z] = v;
+      for (const [k, v] of Object.entries(datos)) {
+        const m = k.match(/^precio_zona_(\d+)$/);
+        if (m) precios[m[1]] = v;
+      }
+      for (const [zonaId, v] of Object.entries(precios)) {
+        const zid = entero(zonaId, 'zona');
+        if (!db.get('SELECT id FROM zonas WHERE id = ?', zid)) throw err.peticion(`La zona ${zid} no existe`);
+        if (v === null || v === undefined || v === '')
+          db.run('DELETE FROM producto_precios_zona WHERE producto_id = ? AND zona_id = ?', id, zid);
+        else
+          db.run(`INSERT INTO producto_precios_zona (producto_id, zona_id, precio) VALUES (?,?,?)
+                  ON CONFLICT(producto_id, zona_id) DO UPDATE SET precio = excluded.precio`,
+            id, zid, entero(v, 'precio de zona', { min: 0 }));
+      }
     },
   },
   grupos_modificadores: {
@@ -62,8 +87,26 @@ const TABLAS = {
     activo: 'activo', orden: 'porcentaje', rol: 'admin', evento: 'catalogo',
   },
   zonas: {
-    campos: { nombre: T.texto, orden: T.entero, activa: T.bool },
-    activo: 'activa', orden: 'orden, nombre', rol: 'encargado', evento: 'sala',
+    campos: {
+      nombre: T.texto, orden: T.entero, activa: T.bool,
+      recargo_tipo: T.enumerado('ninguno', 'porcentaje', 'importe'),
+      recargo_valor: T.numero,
+    },
+    activo: 'activa', orden: 'orden, nombre', rol: 'encargado', evento: 'catalogo',
+    antesDeGuardar: (db, id, datos, valores) => {
+      const actual = id ? db.get('SELECT recargo_tipo, recargo_valor FROM zonas WHERE id = ?', id) : null;
+      const tipo = valores.recargo_tipo ?? actual?.recargo_tipo ?? 'ninguno';
+      let valor = valores.recargo_valor ?? actual?.recargo_valor ?? 0;
+      if (tipo === 'ninguno') valor = 0;
+      if (tipo === 'porcentaje' && (valor < -90 || valor > 500))
+        throw err.peticion('El recargo en % debe estar entre -90 y 500');
+      if (tipo === 'importe') {
+        if (!Number.isInteger(valor) || valor < -100000 || valor > 100000)
+          throw err.peticion('El recargo por artículo debe ser un importe en céntimos');
+      }
+      if (valores.recargo_tipo !== undefined || valores.recargo_valor !== undefined)
+        valores.recargo_valor = valor;
+    },
   },
   mesas: {
     campos: {

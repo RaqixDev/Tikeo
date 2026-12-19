@@ -73,13 +73,13 @@ export default function Mantenimiento({ tabla, titulo, columnas, campos, nuevo =
 
   const abrir = (fila) => {
     const datos = { ...nuevo, ...(fila || {}) };
-    for (const c of campos) if (c.tipo === 'euros') datos[c.campo] = eurosSin(datos[c.campo] ?? 0);
+    for (const c of campos) if (c.tipo === 'euros') datos[c.campo] = datos[c.campo] == null ? (c.opcional ? '' : eurosSin(0)) : eurosSin(datos[c.campo]);
     setEditando({ id: fila?.id, datos });
   };
 
   const guardar = async () => {
     const d = { ...editando.datos };
-    for (const c of campos) if (c.tipo === 'euros') d[c.campo] = aCentimos(d[c.campo]);
+    for (const c of campos) if (c.tipo === 'euros') d[c.campo] = c.opcional && (d[c.campo] === '' || d[c.campo] == null) ? null : aCentimos(d[c.campo]);
     try {
       if (editando.id) await put(`/${tabla}/${editando.id}`, d);
       else await post(`/${tabla}`, d);

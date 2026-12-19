@@ -101,6 +101,8 @@ export default function Informes() {
                 ...inf.por_metodo.map((m) => [m.nombre, m.n, euros(m.total)]),
                 ...(inf.mixtos.n ? [[`De ellos, pago mixto`, inf.mixtos.n, euros(inf.mixtos.total)]] : []),
               ]} />
+            <Tabla titulo="Ventas por zona" columnas={['Zona', 'Tickets', 'Importe']}
+              filas={(inf.por_zona || []).map((z) => [z.nombre, z.tickets, euros(z.total)])} />
             <Tabla titulo="Ventas por familia" columnas={['Familia', 'Unidades', 'Importe']}
               filas={inf.por_familia.map((f) => [f.nombre, cantidad(f.unidades), euros(f.total)])} />
           </div>

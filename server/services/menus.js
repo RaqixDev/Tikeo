@@ -14,6 +14,7 @@
 const crypto = require('node:crypto');
 const { err, entero, numero, texto, bool, ahora, validarTiempo } = require('../util');
 const { tieneRol, exigirRol } = require('./pedidos');
+const { precioMenuZona, zonaDePedido, preciosZonaDe } = require('./preciosZona');
 
 const NOMBRES_DIA = ['L', 'M', 'X', 'J', 'V', 'S', 'D']; // lunes=1 .. domingo=7
 
@@ -133,7 +134,8 @@ class ServicioMenus {
         g.id
       );
     }
-    return { ...menu, disponible_ahora: this.disponibleAhora(menu), grupos };
+    return { ...menu, precios_zona: preciosZonaDe(this.db, 'menu_precios_zona', 'menu_id', menu.id),
+      disponible_ahora: this.disponibleAhora(menu), grupos };
   }
 
   // ---------- Configuración (encargado) ----------
@@ -211,10 +213,31 @@ class ServicioMenus {
     return v;
   }
 
+  validarPreciosZona(datos) {
+    if (datos?.precios_zona === undefined) return null;
+    if (!datos.precios_zona || typeof datos.precios_zona !== 'object' || Array.isArray(datos.precios_zona))
+      throw err.peticion('precios_zona debe ser un objeto { zona_id: precio }');
+    return Object.entries(datos.precios_zona).map(([zonaId, v]) => {
+      const zid = entero(zonaId, 'zona');
+      if (!this.db.get('SELECT id FROM zonas WHERE id = ?', zid)) throw err.peticion(`La zona ${zid} no existe`);
+      return [zid, v === null || v === '' ? null : entero(v, 'precio de zona', { min: 0 })];
+    });
+  }
+
+  guardarPreciosZona(menuId, precios) {
+    if (!precios) return;
+    for (const [zid, v] of precios) {
+      if (v === null) this.db.run('DELETE FROM menu_precios_zona WHERE menu_id = ? AND zona_id = ?', menuId, zid);
+      else this.db.run(`INSERT INTO menu_precios_zona (menu_id, zona_id, precio) VALUES (?,?,?)
+        ON CONFLICT(menu_id, zona_id) DO UPDATE SET precio = excluded.precio`, menuId, zid, v);
+    }
+  }
+
   crear(datos, ctx) {
     exigirRol(ctx, 'encargado', 'crear menús');
     const v = this.validarCampos(datos || {});
     const grupos = this.validarGrupos(datos?.grupos);
+    const preciosZona = this.validarPreciosZona(datos || {});
     const id = this.db.tx(() => {
       const menuId = this.db.run(
         `INSERT INTO menus (nombre, precio, impuesto_pct, activo, dias, hora_desde, hora_hasta, orden)
@@ -222,6 +245,7 @@ class ServicioMenus {
         v.nombre, v.precio, v.impuesto_pct, v.activo, v.dias, v.hora_desde, v.hora_hasta, v.orden
       ).id;
       this.guardarGrupos(menuId, grupos);
+      this.guardarPreciosZona(menuId, preciosZona);
       return menuId;
     });
     this.eventos.emitir('catalogo', { tabla: 'menus', id });
@@ -236,6 +260,7 @@ class ServicioMenus {
     if (!actual) throw err.noEncontrado('Menú no encontrado');
     const v = this.validarCampos(datos || {}, actual);
     const grupos = datos?.grupos !== undefined ? this.validarGrupos(datos.grupos) : null;
+    const preciosZona = this.validarPreciosZona(datos || {});
     this.db.tx(() => {
       const claves = Object.keys(v);
       if (claves.length)
@@ -244,10 +269,10 @@ class ServicioMenus {
              actualizado_en = datetime('now','localtime') WHERE id = ?`,
           ...claves.map((c) => v[c]), id
         );
-      if (grupos) {
-        this.guardarGrupos(id, grupos);
+      if (grupos) this.guardarGrupos(id, grupos);
+      this.guardarPreciosZona(id, preciosZona);
+      if (grupos || preciosZona)
         this.db.run("UPDATE menus SET actualizado_en = datetime('now','localtime') WHERE id = ?", id);
-      }
     });
     this.eventos.emitir('catalogo', { tabla: 'menus', id });
     return this.obtener(id);
@@ -276,6 +301,7 @@ class ServicioMenus {
         `${original.nombre} (copia)`.slice(0, 80), original.precio, original.impuesto_pct, 0,
         original.dias, original.hora_desde, original.hora_hasta, original.orden
       ).id;
+      this.guardarPreciosZona(menuId, Object.entries(original.precios_zona || {}));
       this.guardarGrupos(menuId, original.grupos.map((g) => ({
         nombre: g.nombre, tiempo: g.tiempo, obligatorio: g.obligatorio, orden: g.orden,
         productos: g.productos.map((p) => ({
@@ -390,7 +416,7 @@ class ServicioMenus {
              usuario_id, dispositivo_id, menu_instancia, menu_id, menu_nombre, menu_grupo_nombre,
              menu_es_base, suplemento)
            VALUES (?, NULL, ?, 1, ?, ?, NULL, 1, 'enviado', 'servido', ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0)`,
-          pedidoId, menu.nombre, menu.precio, menu.impuesto_pct, marca, marca, marca,
+          pedidoId, menu.nombre, precioMenuZona(this.db, menu, zonaDePedido(this.db, pedidoId).zona_id), menu.impuesto_pct, marca, marca, marca,
           ctx.usuario.id, ctx.dispositivo_id, instancia, menu.id, menu.nombre
         );
         for (const { grupo, prod, suplemento, notas } of elegidas)
