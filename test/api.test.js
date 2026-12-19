@@ -2831,3 +2831,46 @@ test('precios por zona: recargo, precio propio, menú, mover e informe por zona'
     await srv2.cerrar();
   }
 });
+
+test('reparación v8: base que probó la 0.3b descartada arranca y sirve catálogo', async () => {
+  const fs2 = require('node:fs'); const os2 = require('node:os'); const path2 = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRACIONES } = require('../server/db/schema');
+  const { abrirBaseDatos } = require('../server/db');
+  const dir = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'tikeo-v8-'));
+  const fichero = path2.join(dir, 'tikeo.db');
+  try {
+    // Base de Agustín: migraciones 1-7 y una v8 distinta (alérgenos
+    // descartada) ya marcada, sin tablas de precios por zona.
+    const vieja = new DatabaseSync(fichero);
+    vieja.exec('CREATE TABLE migraciones (version INTEGER PRIMARY KEY, nombre TEXT, aplicada_en TEXT)');
+    for (const m of MIGRACIONES.filter((x) => x.version <= 7)) {
+      vieja.exec(m.sql);
+      vieja.prepare('INSERT INTO migraciones (version, nombre) VALUES (?, ?)').run(m.version, m.nombre);
+    }
+    vieja.exec('ALTER TABLE productos ADD COLUMN alergenos_json TEXT');
+    vieja.prepare("INSERT INTO migraciones (version, nombre) VALUES (8, 'alergenos')").run();
+    vieja.close();
+    // Al abrir, la reparación crea lo que falta; segundo arranque, idempotente.
+    for (let i = 0; i < 2; i++) {
+      const db = abrirBaseDatos(fichero);
+      assert.deepEqual(db.all('SELECT * FROM producto_precios_zona'), []);
+      assert.deepEqual(db.all('SELECT * FROM menu_precios_zona'), []);
+      assert.ok(db.all('PRAGMA table_info(zonas)').some((c) => c.name === 'recargo_tipo'));
+      assert.ok(db.all('PRAGMA table_info(pedidos)').some((c) => c.name === 'zona_nombre'));
+      assert.ok(db.all('PRAGMA table_info(lineas_pedido)').some((c) => c.name === 'precio_manual'));
+      db.close();
+    }
+    // Y el servidor sirve /api/catalogo sin «no such table».
+    const srv3 = await crearServidor({ ficheroDb: fichero, puerto: 0, host: '127.0.0.1', log: () => {} });
+    try {
+      const login = await fetch(`http://127.0.0.1:${srv3.puerto}/api/auth/login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: '1234' }),
+      });
+      const { token } = await login.json();
+      const cat = await fetch(`http://127.0.0.1:${srv3.puerto}/api/catalogo`,
+        { headers: { Authorization: `Bearer ${token}` } });
+      assert.equal(cat.status, 200);
+    } finally { await srv3.cerrar(); }
+  } finally { fs2.rmSync(dir, { recursive: true, force: true }); }
+});
