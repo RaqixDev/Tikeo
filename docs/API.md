@@ -145,6 +145,8 @@ POST  /api/pedidos/:id/marchar    { tiempo: 2 }  marcha ese tiempo: envía solo 
 POST  /api/pedidos/:id/mover/previsualizar { mesa_id, lineas? }
                                   → { zona_destino, cambios: [{linea_id, nombre, antes, despues}],
                                       total_antes, total_despues } sin mover nada
+                                  409 si con los precios de la zona destino el total quedaría por
+                                  debajo de lo ya cobrado a cuenta (mover responde igual)
 POST  /api/pedidos/:id/mover      { mesa_id }            mueve, o junta si la mesa destino está ocupada
                                   { mesa_id, lineas: [ids] }  traspasa solo esas líneas
                                   (al cambiar de zona, lo sin enviar se recalcula al precio de la

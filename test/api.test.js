@@ -2874,3 +2874,57 @@ test('reparación v8: base que probó la 0.3b descartada arranca y sirve catálo
     } finally { await srv3.cerrar(); }
   } finally { fs2.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('zonas: cambiar una zona avisa a sala y catálogo; mover no baja de lo cobrado a cuenta', async () => {
+  const { WebSocket } = require('ws');
+  const srv4 = await crearServidor({ ficheroDb: ':memory:', puerto: 0, host: '127.0.0.1', log: () => {} });
+  const base4 = `http://127.0.0.1:${srv4.puerto}/api`;
+  const api4 = async (metodo, ruta, cuerpo, token) => {
+    const r = await fetch(base4 + ruta, {
+      method: metodo,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+    });
+    return { estado: r.status, datos: await r.json().catch(() => ({})) };
+  };
+  let ws;
+  try {
+    const admin = (await api4('POST', '/auth/login', { pin: '1234' }, null)).datos.token;
+    const camarero = (await api4('POST', '/auth/login', { pin: '1111' }, null)).datos.token;
+    const sala = (await api4('GET', '/sala', null, admin)).datos;
+    const salon = sala.zonas.find((z) => z.nombre === 'Salón');
+    const terraza = sala.zonas.find((z) => z.nombre === 'Terraza');
+
+    // Renombrar una zona llega como 'sala' (plano) y 'catalogo' (precios).
+    ws = new WebSocket(`ws://127.0.0.1:${srv4.puerto}/ws?token=${admin}`);
+    const tipos = new Set();
+    ws.on('message', (m) => tipos.add(JSON.parse(m).tipo));
+    await new Promise((ok) => ws.once('message', ok)); // 'hola'
+    await api4('PUT', `/zonas/${terraza.id}`, { nombre: 'Terraza' }, admin);
+    await new Promise((ok) => setTimeout(ok, 200));
+    assert.ok(tipos.has('sala'), 'el plano de sala se entera del cambio de zona');
+    assert.ok(tipos.has('catalogo'));
+
+    // Salón -10 %: moverse allí con pago a cuenta que ya cubre el total.
+    await api4('PUT', `/zonas/${salon.id}`, { recargo_tipo: 'porcentaje', recargo_valor: -10 }, admin);
+    await api4('POST', '/caja/abrir', { fondo_inicial: 0 }, admin);
+    const cat = (await api4('GET', '/catalogo', null, admin)).datos;
+    const croquetas = cat.productos.find((p) => p.nombre === 'Croquetas caseras'); // 8,50
+    const tarjeta = cat.metodos_pago.find((m) => m.tipo === 'tarjeta');
+    const p = (await api4('POST', '/pedidos', { mesa_id: terraza.mesas[0].id }, camarero)).datos;
+    await api4('POST', `/pedidos/${p.id}/lineas`, { lineas: [{ producto_id: croquetas.id, cantidad: 2 }] }, camarero);
+    let r = await api4('POST', `/pedidos/${p.id}/cobrar`, { pagos: [{ metodo_pago_id: tarjeta.id, importe: 1600 }] }, camarero);
+    assert.equal(r.datos.cerrado, false);
+    r = await api4('POST', `/pedidos/${p.id}/mover/previsualizar`, { mesa_id: salon.mesas[0].id }, camarero);
+    assert.equal(r.estado, 409, 'la previsualización ya avisa');
+    assert.match(r.datos.error?.mensaje || r.datos.mensaje || JSON.stringify(r.datos), /ya cobrados a cuenta/);
+    r = await api4('POST', `/pedidos/${p.id}/mover`, { mesa_id: salon.mesas[0].id }, camarero);
+    assert.equal(r.estado, 409);
+    const sigue = (await api4('GET', `/pedidos/${p.id}`, null, admin)).datos;
+    assert.equal(sigue.total, 1700);
+    assert.equal(sigue.zona_nombre, 'Terraza', 'no se movió nada');
+  } finally {
+    ws?.terminate();
+    await srv4.cerrar();
+  }
+});

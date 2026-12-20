@@ -92,7 +92,8 @@ const TABLAS = {
       recargo_tipo: T.enumerado('ninguno', 'porcentaje', 'importe'),
       recargo_valor: T.numero,
     },
-    activo: 'activa', orden: 'orden, nombre', rol: 'encargado', evento: 'catalogo',
+    // catalogo: el recargo cambia precios; sala: el plano muestra las zonas.
+    activo: 'activa', orden: 'orden, nombre', rol: 'encargado', evento: ['catalogo', 'sala'],
     antesDeGuardar: (db, id, datos, valores) => {
       const actual = id ? db.get('SELECT recargo_tipo, recargo_valor FROM zonas WHERE id = ?', id) : null;
       const tipo = valores.recargo_tipo ?? actual?.recargo_tipo ?? 'ninguno';
@@ -200,15 +201,17 @@ function montarCrud(router, { db, eventos }) {
       });
     };
 
+    const avisar = (id) => { for (const e of [].concat(def.evento)) eventos.emitir(e, { tabla, id }); };
+
     router.post(`/${tabla}`, (req, res) => {
       const id = guardar(null, req.body || {}, req.ctx);
-      eventos.emitir(def.evento, { tabla, id });
+      avisar(id);
       res.status(201).json(leer(id));
     });
 
     router.put(`/${tabla}/:id`, (req, res) => {
       const id = guardar(Number(req.params.id), req.body || {}, req.ctx);
-      eventos.emitir(def.evento, { tabla, id });
+      avisar(id);
       res.json(leer(id));
     });
 
@@ -222,7 +225,7 @@ function montarCrud(router, { db, eventos }) {
         throw err.conflicto('La mesa tiene una cuenta abierta');
       db.run(`UPDATE ${tabla} SET ${def.activo} = 0 WHERE id = ?`, id);
       if (tabla === 'usuarios') db.run('DELETE FROM sesiones WHERE usuario_id = ?', id);
-      eventos.emitir(def.evento, { tabla, id });
+      avisar(id);
       res.json({ ok: true });
     });
   }

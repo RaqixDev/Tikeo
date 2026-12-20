@@ -946,6 +946,11 @@ class ServicioPedidos {
     const totalDespues = subtotalDestino - Math.round((subtotalDestino * pctDestino) / 100);
     const totalAntes = destino ? destino.total + subtotalViaja - Math.round((subtotalViaja * pctDestino) / 100)
       : (lineas ? subtotalViaja : p.total);
+    // Pagos a cuenta que acabarían en la cuenta destino: si el recálculo de
+    // zona deja el total por debajo, se avisa ya aquí y no al confirmar.
+    const pagosDe = (pid) => this.db.get('SELECT COALESCE(SUM(importe),0) AS s FROM pagos WHERE pedido_id = ?', pid).s;
+    const pagado = (destino ? pagosDe(destino.id) : 0) + (lineas ? 0 : pagosDe(id));
+    this.comprobarPagadoZona(totalDespues, pagado, mesa.zona_nombre);
     return {
       mesa_destino: destinoMesa, mesa_nombre: mesa.nombre,
       zona_destino: mesa.zona_nombre, zona_id: mesa.zona_id,
@@ -953,6 +958,13 @@ class ServicioPedidos {
       total_antes: totalAntes, total_despues: totalDespues,
       diferencia: totalDespues - totalAntes,
     };
+  }
+
+  comprobarPagadoZona(total, pagado, zonaNombre) {
+    if (pagado > total)
+      throw err.conflicto(`Con los precios de ${zonaNombre} la cuenta quedaría en ${(total / 100).toFixed(2).replace('.', ',')} €, ` +
+        `por debajo de los ${(pagado / 100).toFixed(2).replace('.', ',')} € ya cobrados a cuenta. ` +
+        'Devuelve la diferencia o pon precio libre a las líneas antes de moverla.');
   }
 
   recalcarLineasZona(lineas, zonaId) {
@@ -1011,7 +1023,10 @@ class ServicioPedidos {
         if (!quedan && !this.db.get('SELECT 1 AS x FROM pagos WHERE pedido_id = ?', id)) this.db.run('DELETE FROM pedidos WHERE id = ?', id);
         else { this.recalcular(id); this.comprobarPagado(id); }
       }
-      this.comprobarPagado(destinoId);
+      const finalDestino = this.db.get(
+        'SELECT total, (SELECT COALESCE(SUM(importe),0) FROM pagos WHERE pedido_id = ?) AS pagado FROM pedidos WHERE id = ?',
+        destinoId, destinoId);
+      this.comprobarPagadoZona(finalDestino.total, finalDestino.pagado, mesa.zona_nombre);
       this.auditar(ctx, 'mover', 'pedido', id, {
         mesa_destino: destinoMesa, zona_destino: mesa.zona_nombre, lineas, cambios_precio: cambiosPrecio,
       });
