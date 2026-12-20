@@ -2314,11 +2314,14 @@ test('cambio de plato: postre de menú entre 4 iguales, suplemento, KDS y audito
   const tarjeta = (await api('GET', '/cocina', null, tokenCamarero)).datos.comandas
     .find((t) => t.pedido_id === p.id);
   const seccionPostre = tarjeta.secciones.find((s) => s.tiempo === 3);
+  // El orden va por hora de marcha (resolución de segundos): según caiga
+  // el cambio en el mismo segundo o en el siguiente, la tarta sale antes
+  // o después. Lo que se comprueba es el agrupado, no el orden.
   assert.deepEqual(
-    seccionPostre.grupos.map((g) => [g.cantidad, g.nombre]),
-    [[1, 'Tarta de queso'], [3, 'Flan casero']],
+    seccionPostre.grupos.map((g) => [g.cantidad, g.nombre]).sort((a, b) => a[1].localeCompare(b[1])),
+    [[3, 'Flan casero'], [1, 'Tarta de queso']],
   );
-  assert.equal(seccionPostre.grupos[0].cambio.de_nombre, 'Flan casero');
+  assert.equal(seccionPostre.grupos.find((g) => g.nombre === 'Tarta de queso').cambio.de_nombre, 'Flan casero');
   assert.deepEqual(tarjeta.progreso, { listas: 0, total: 8 });
 
   // Auditoría completa del cambio.
