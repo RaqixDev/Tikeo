@@ -4,6 +4,7 @@ import { useEvento, esEncargado } from './util';
 import { useUI } from './componentes/ui';
 import Login from './pantallas/Login';
 import Sala from './pantallas/Sala';
+import Barra from './pantallas/Barra';
 import Cocina from './pantallas/Cocina';
 import Pedido from './pantallas/Pedido';
 import Caja from './pantallas/Caja';
@@ -66,6 +67,7 @@ export default function App() {
 
   const nav = [
     ['sala', 'Sala', '▦'],
+    ['barra', 'Barra', '🍺'],
     ['cocina', 'Cocina', '🍳'],
     ['tickets', 'Tickets', '🧾'],
     ['caja', 'Caja', '€'],
@@ -79,7 +81,7 @@ export default function App() {
           <div className="marca">Tikeo<span>{config.negocio_nombre}</span></div>
           <nav>
             {nav.map(([n, t, i]) => (
-              <button key={n} className={`nav-btn ${pantalla.nombre === n || (n === 'sala' && pantalla.nombre === 'pedido') ? 'activo' : ''}`} onClick={() => ir(n)}>
+              <button key={n} className={`nav-btn ${pantalla.nombre === n || (pantalla.nombre === 'pedido' && n === (pantalla.volverA || 'sala')) ? 'activo' : ''}`} onClick={() => ir(n)}>
                 <span className="nav-icono">{i}</span>{t}
               </button>
             ))}
@@ -98,9 +100,10 @@ export default function App() {
         <AvisoImpresion ir={ir} />
         <main className="contenido">
           {pantalla.nombre === 'sala' && <Sala />}
+          {pantalla.nombre === 'barra' && <Barra />}
           {pantalla.nombre === 'cocina' && <Cocina />}
           {pantalla.nombre === 'impresion' && <Impresion />}
-          {pantalla.nombre === 'pedido' && <Pedido key={pantalla.pedidoId} pedidoId={pantalla.pedidoId} />}
+          {pantalla.nombre === 'pedido' && <Pedido key={pantalla.pedidoId} pedidoId={pantalla.pedidoId} volverA={pantalla.volverA || 'sala'} />}
           {pantalla.nombre === 'caja' && <Caja />}
           {pantalla.nombre === 'tickets' && <Tickets />}
           {pantalla.nombre === 'admin' && <Admin />}

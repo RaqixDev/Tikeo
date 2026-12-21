@@ -228,12 +228,13 @@ function Impresoras() {
   return (
     <Mantenimiento
       tabla="impresoras" titulo="Impresoras" eventos={['config']}
-      nuevo={{ tipo: 'red', direccion: '192.168.1.100:9100', ancho_caracteres: 42, es_tickets: 0, activa: 1 }}
+      nuevo={{ tipo: 'red', direccion: '192.168.1.100:9100', ancho_caracteres: 42, es_tickets: 0, es_cocina: 0, activa: 1 }}
       columnas={[
         { titulo: 'Nombre', valor: (i) => i.nombre },
         { titulo: 'Tipo', valor: (i) => TIPOS.find((t) => t.valor === i.tipo)?.texto },
         { titulo: 'Dirección', valor: (i) => i.direccion },
         { titulo: 'Tickets', valor: (i) => si(i.es_tickets) },
+        { titulo: 'Cocina', valor: (i) => si(i.es_cocina) },
       ]}
       campos={[
         { campo: 'nombre', etiqueta: 'Nombre', placeholder: 'Cocina, Barra, Tickets…' },
@@ -244,6 +245,8 @@ function Impresoras() {
           ayuda: sistema.length ? '' : 'La lista solo está disponible en la app de escritorio' },
         { campo: 'ancho_caracteres', etiqueta: 'Caracteres por línea', tipo: 'numero', ayuda: '80 mm ≈ 42-48 · 58 mm ≈ 32' },
         { campo: 'es_tickets', etiqueta: 'Usar para tickets de cliente y cajón', tipo: 'bool' },
+        { campo: 'es_cocina', etiqueta: 'Estación de cocina: desde Barra, sus productos salen solos a cocina al tocarlos', tipo: 'bool',
+          ayuda: 'Marca Cocina (y plancha o cocina fría si las tienes). No marques Barra: las bebidas no salen solas.' },
       ]}
       extraFila={(ed) => ed.id ? <BotonPrueba id={ed.id} /> : null}
     />

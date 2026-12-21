@@ -21,7 +21,7 @@ const ETIQUETA_COCINA = {
   pendiente: 'Pendiente', en_preparacion: 'Preparando', listo: 'Listo', servido: 'Servido',
 };
 
-export default function Pedido({ pedidoId }) {
+export default function Pedido({ pedidoId, volverA = 'sala' }) {
   const { catalogo, config, ir, usuario, recargarCatalogo } = useApp();
   const ui = useUI();
   const [pedido, recargar, errorCarga, setPedido] = useDatos(() => get(`/pedidos/${pedidoId}`), [pedidoId], []);
@@ -45,11 +45,11 @@ export default function Pedido({ pedidoId }) {
   useEventoPedido(pedidoId, pedido?.version, recargar, () => {
     if (cerrandoAqui.current) return;
     ui.aviso('Esta cuenta se ha cerrado o movido desde otro terminal');
-    ir('sala');
+    ir(volverA);
   });
 
   useEffect(() => {
-    if (errorCarga?.estado === 404) { ui.aviso('La cuenta ya no existe'); ir('sala'); }
+    if (errorCarga?.estado === 404) { ui.aviso('La cuenta ya no existe'); ir(volverA); }
   }, [errorCarga]);
 
   const familias = catalogo.familias;
@@ -345,7 +345,7 @@ export default function Pedido({ pedidoId }) {
       // cuenta vacía: se borra al salir
       try { await post(`/pedidos/${pedido.id}/anular`, { motivo: 'vacía' }); } catch { /* da igual */ }
     }
-    ir('sala');
+    ir(volverA);
   };
 
   const cuenta = async () => {
@@ -401,7 +401,7 @@ export default function Pedido({ pedidoId }) {
     if (!r || lineas) cerrandoAqui.current = false;
     if (!r) return;
     if (lineas) { ui.aviso(`Productos traspasados a la mesa ${mesa.nombre}`, 'ok'); recargar(); }
-    else { ui.aviso(destinoOcupado ? `Cuentas juntadas en la mesa ${mesa.nombre}` : `Cuenta movida a la mesa ${mesa.nombre}`, 'ok'); ir('pedido', { pedidoId: r.id }); }
+    else { ui.aviso(destinoOcupado ? `Cuentas juntadas en la mesa ${mesa.nombre}` : `Cuenta movida a la mesa ${mesa.nombre}`, 'ok'); ir('pedido', { pedidoId: r.id, volverA }); }
   };
 
   const descuento = async () => {
@@ -426,7 +426,7 @@ export default function Pedido({ pedidoId }) {
     } else if (!(await ui.confirmar('¿Anular esta cuenta?', { si: 'Anular', peligro: true }))) return;
     cerrandoAqui.current = true;
     const r = await ejecutar(() => post(`/pedidos/${pedido.id}/anular`, { motivo }));
-    if (r) ir('sala');
+    if (r) ir(volverA);
     else cerrandoAqui.current = false;
   };
 
@@ -445,7 +445,7 @@ export default function Pedido({ pedidoId }) {
     <div className="pedido">
       <section className="ticket">
         <div className="ticket-cab">
-          <button className="btn btn-volver" onClick={volver}>‹ Sala</button>
+          <button className="btn btn-volver" onClick={volver}>‹ {volverA === 'barra' ? 'Barra' : 'Sala'}</button>
           <div className="ticket-titulo">
             <b>{titulo}</b>
             <small>{pedido.usuario_nombre} · {duracion(pedido.abierto_en)}</small>
@@ -705,7 +705,7 @@ export default function Pedido({ pedidoId }) {
                 return setPedido(p);
               }
             } catch { /* ya no existe */ }
-            ir('sala');
+            ir(volverA);
           }} />
       )}
       {modal?.tipo === 'mover' && (
@@ -1013,7 +1013,7 @@ function ModalCambioPlato({ linea, datos, onConfirmar, onCerrar }) {
   );
 }
 
-function ModalModificadores({ producto, onAceptar, onCerrar }) {
+export function ModalModificadores({ producto, precioBase, onAceptar, onCerrar }) {
   const { catalogo } = useApp();
   const grupos = catalogo.grupos_modificadores.filter((g) => producto.grupos_modificadores.includes(g.id));
   const [elegidos, setElegidos] = useState([]);
@@ -1067,7 +1067,7 @@ function ModalModificadores({ producto, onAceptar, onCerrar }) {
 // Selección de líneas y cantidades (dividir cuenta / traspasar).
 // Un menú es una sola unidad: elegirlo (por su grupo) lo mueve/cobra
 // entero con su total (base + suplementos); no hay cantidades parciales.
-function ModalSeleccionLineas({ pedido, titulo, boton, soloEnteras, onAceptar, onCerrar }) {
+export function ModalSeleccionLineas({ pedido, titulo, boton, soloEnteras, onAceptar, onCerrar }) {
   const sueltas = pedido.lineas.filter((l) => !l.menu_instancia && l.estado !== 'anulado');
   const menus = [...agruparMenus(pedido.lineas).values()].filter((g) => g.activas.length);
   const items = [

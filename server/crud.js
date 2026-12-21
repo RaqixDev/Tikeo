@@ -93,7 +93,7 @@ const TABLAS = {
       recargo_valor: T.numero,
     },
     // catalogo: el recargo cambia precios; sala: el plano muestra las zonas.
-    activo: 'activa', orden: 'orden, nombre', rol: 'encargado', evento: ['catalogo', 'sala'],
+    activo: 'activa', orden: 'orden, nombre', rol: 'encargado', evento: ['catalogo', 'sala', 'barra'],
     antesDeGuardar: (db, id, datos, valores) => {
       const actual = id ? db.get('SELECT recargo_tipo, recargo_valor FROM zonas WHERE id = ?', id) : null;
       const tipo = valores.recargo_tipo ?? actual?.recargo_tipo ?? 'ninguno';
@@ -123,7 +123,7 @@ const TABLAS = {
   impresoras: {
     campos: {
       nombre: T.texto, tipo: T.enumerado('red', 'windows', 'ninguna'), direccion: T.textoOpc, ancho_caracteres: T.entero,
-      es_tickets: T.bool, activa: T.bool,
+      es_tickets: T.bool, es_cocina: T.bool, activa: T.bool,
     },
     activo: 'activa', orden: 'nombre', rol: 'admin', evento: 'config',
   },

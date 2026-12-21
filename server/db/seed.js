@@ -110,7 +110,7 @@ function sembrarDatosIniciales(db, { datosDemo = true } = {}) {
     db.run("INSERT INTO usuarios (nombre, pin_hash, rol, color) VALUES (?, ?, 'camarero', '#1c7ed6')", 'Carlos', hashPin('2222'));
     db.run("INSERT INTO usuarios (nombre, pin_hash, rol, color) VALUES (?, ?, 'encargado', '#ae3ec9')", 'Marta', hashPin('3333'));
 
-    const cocina = db.run("INSERT INTO impresoras (nombre, tipo, direccion) VALUES ('Cocina', 'ninguna', '')").id;
+    const cocina = db.run("INSERT INTO impresoras (nombre, tipo, direccion, es_cocina) VALUES ('Cocina', 'ninguna', '', 1)").id;
     const barra = db.run("INSERT INTO impresoras (nombre, tipo, direccion) VALUES ('Barra', 'ninguna', '')").id;
     db.run("INSERT INTO impresoras (nombre, tipo, direccion, es_tickets) VALUES ('Tickets', 'ninguna', '', 1)");
 

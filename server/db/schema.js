@@ -442,6 +442,41 @@ const MIGRACIONES = [
       ALTER TABLE lineas_pedido ADD COLUMN precio_manual INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    version: 9,
+    nombre: 'barra por grupos',
+    // Un grupo de barra es un pedido sin mesa con barra_numero: el número
+    // que se canta en la barra («Barra 7»). El índice único parcial impide
+    // dos grupos abiertos con el mismo número; al cobrarse o anularse, el
+    // número queda libre y se reutiliza el más bajo disponible. El apodo
+    // opcional vive en pedidos.nombre como «Barra 7 · Los de la gorra»
+    // para que ticket, comanda, cocina e informes lo enseñen sin cambios.
+    // OJO: la v8 ya quedó quemada por la 0.3b de alérgenos descartada (ver
+    // repararPreciosZona en db/index.js); esta migración es la v9, nueva,
+    // y no depende de las columnas de la v8, así que se aplica igual sobre
+    // una base con la v8 quemada.
+    sql: `
+      ALTER TABLE pedidos ADD COLUMN barra_numero INTEGER;
+      CREATE UNIQUE INDEX idx_pedido_abierto_barra ON pedidos(barra_numero)
+        WHERE estado = 'abierto' AND barra_numero IS NOT NULL;
+      CREATE INDEX idx_lineas_producto_fecha ON lineas_pedido(producto_id, creado_en);
+    `,
+  },
+  {
+    version: 10,
+    nombre: 'estaciones de cocina',
+    // Marca explícita de estación de cocina en impresoras: desde la
+    // pantalla Barra, un producto cuya estación (la suya o la de su
+    // familia) sea de cocina sale solo a cocina al tocarlo; las bebidas
+    // (estación Barra) no. Al migrar se marca la estación que ya se
+    // llama «Cocina» para que funcione sin tocar nada; cualquier otra
+    // (plancha, cocina fría…) se marca en Gestión → Impresoras.
+    sql: `
+      ALTER TABLE impresoras ADD COLUMN es_cocina INTEGER NOT NULL DEFAULT 0;
+      UPDATE impresoras SET es_cocina = 1
+       WHERE es_tickets = 0 AND lower(nombre) LIKE '%cocina%';
+    `,
+  },
 ];
 
 module.exports = { MIGRACIONES };

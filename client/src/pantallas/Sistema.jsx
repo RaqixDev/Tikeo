@@ -121,7 +121,7 @@ export function PanelSistema() {
           {datos.impresoras.map((i) => (
             <p key={i.id}>
               {i.activa ? '🟢' : '⚪'} <b>{i.nombre}</b>{' '}
-              <span className="texto-suave">{i.tipo}{i.direccion ? ` · ${i.direccion}` : ''}{i.es_tickets ? ' · tickets' : ''}</span>
+              <span className="texto-suave">{i.tipo}{i.direccion ? ` · ${i.direccion}` : ''}{i.es_tickets ? ' · tickets' : ''}{i.es_cocina ? ' · cocina' : ''}</span>
             </p>
           ))}
           {!datos.impresoras.length && <p className="texto-suave">Sin impresoras configuradas.</p>}

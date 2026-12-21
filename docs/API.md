@@ -112,10 +112,79 @@ GET /api/sala
 → { zonas: [{ id, nombre, mesas: [{ id, nombre, capacidad, forma, pos_x, pos_y, ancho, alto,
                                       pedido_id, total, comensales, abierto_en, cuenta_impresa,
                                       pendientes, pagado, usuario_nombre, version }] }],
-    sin_mesa: [{ pedido_id, nombre, total, abierto_en, usuario_nombre }] }
+    sin_mesa: [{ pedido_id, nombre, total, abierto_en, usuario_nombre }],
+    barra: { grupos, total } }
 ```
 
 `pedido_id = null` → mesa libre. `pos_x`, `pos_y`, `ancho` y `alto` son porcentajes del plano.
+`sin_mesa` trae las ventas sin mesa **excepto los grupos de barra** (tienen su
+pantalla, ver abajo); `barra` resume esos grupos para que su importe cuente en
+el total abierto de sala.
+
+## Barra por grupos
+
+Una cuenta por grupo: un pedido sin mesa con `barra_numero` («Barra 7»). No
+hay tabla nueva; cobrar, pasar a mesa y partir reutilizan las rutas de
+`/api/pedidos` tal cual. Añadir y corregir tienen ruta propia: lo de cocina
+sale solo al tocarlo y su corrección avisa a cocina.
+
+```http
+GET  /api/barra            → { grupos: [{ pedido_id, id, numero, barra_numero, nombre, apodo,
+                                          color, total, pagado, pendiente, consumiciones,
+                                          pendientes, abierto_en, usuario_nombre, version }],
+                               zona: { id, nombre, recargo_tipo, recargo_valor } | null,
+                               total_abierto, siguiente_numero }
+POST /api/barra/grupos     { apodo? }  → 201 pedido completo (sin teclear: número libre
+                               más bajo y color derivado del número; el apodo es opcional)
+GET  /api/barra/favoritos?limite=9
+                           → [{ producto_id, nombre, nombre_corto, familia_id, precio,
+                                precio_normal, a_cocina, origen: "ventas"|"carta",
+                                unidades_recientes, peso_reciente }]
+POST /api/barra/grupos/:id/lineas   { lineas: [...] }
+                           → pedido completo + auto_envio_cocina:
+                             { enviadas, linea_ids, comandas }
+POST /api/barra/grupos/:id/quitar   { linea_id }
+                           → pedido completo + correccion: { anulada, comanda }
+```
+
+- Los grupos van **ordenados por antigüedad**. `color` se deriva del número
+  (mismo número, mismo color, también cuando el número se reutiliza tras
+  cobrar o pasar a mesa; un índice único impide dos grupos abiertos con el
+  mismo número). `consumiciones` suma cantidades sin contar la línea base de
+  un menú. El cliente pinta los minutos desde `abierto_en` (ámbar ~35, rojo ~50).
+- El **apodo** se guarda en `pedidos.nombre` como «Barra 7 · Los de la gorra»,
+  para que ticket, comanda, KDS e informes lo enseñen sin cambios. Se cambia
+  con `PATCH /api/pedidos/:id { apodo }` (vacío lo quita); un `nombre` con el
+  prefijo completo también vale y no lo duplica.
+- Si existe una zona activa llamada **Barra**, manda en los precios de los
+  grupos (recargo y precio propio, como en una mesa de esa zona) y el informe
+  por zona los agrupa como Barra. Sin zona Barra, precio normal y
+  `zona_nombre: "Barra"` para el informe. Al **pasar/juntar a una mesa**
+  (`POST /pedidos/:id/mover`) se limpia `barra_numero` y el número queda libre;
+  la previsualización recalcula lo sin enviar a la zona destino como siempre.
+- **Favoritos dinámicos**: lo más vendido en los últimos 30 días ponderando la
+  recencia (vida media 48 h: una unidad de hoy pesa como dos de hace dos días);
+  cuentan líneas de cuentas abiertas y cobradas, no anuladas ni rectificativos.
+  Si no hay ventas suficientes se rellena con la carta en su orden
+  (`origen: "carta"`). Nunca entran agotados, desactivados, precio libre ni
+  productos con modificadores obligatorios: un favorito es un toque y dentro.
+  `precio` ya es el de la zona Barra si existe. `limite` por defecto 9, máximo 24.
+- **Auto-envío a cocina**: al añadir desde Barra, las líneas cuyo producto
+  va a una estación de cocina (`impresoras.es_cocina = 1`, la estación del
+  producto o la de su familia; la llamada «Cocina» se marca sola al migrar
+  y el resto se marca en Gestión → Impresoras) se envían en el toque:
+  comanda impresa en esa estación y tarjeta del grupo en el KDS. Las
+  bebidas (estación Barra) y lo sin estación quedan pendientes, y una
+  ración pendiente de antes no se arrastra: solo sale lo tocado. El
+  catálogo y los favoritos traen `a_cocina` por producto para pintarlo.
+- Corregir una consumición es quitar **una unidad** con
+  `POST /barra/grupos/:id/quitar`: pendiente se borra o baja la cantidad;
+  si ya salió a cocina y aún no está lista, se anula esa unidad (auditoría,
+  aviso de anulación en la tarjeta KDS del grupo y comanda de anulación
+  impresa), y lo puede hacer el camarero. Listo o servido ya no se toca
+  desde Barra: encargado desde la cuenta completa, como siempre. Cobrar
+  exacto/tarjeta y partir al cobrar son `POST /pedidos/:id/cobrar` (con
+  `lineas` para partir).
 
 ## Pedidos (cuentas)
 
@@ -146,7 +215,10 @@ POST  /api/pedidos/:id/mover/previsualizar { mesa_id, lineas? }
                                   → { zona_destino, cambios: [{linea_id, nombre, antes, despues}],
                                       total_antes, total_despues } sin mover nada
                                   409 si con los precios de la zona destino el total quedaría por
-                                  debajo de lo ya cobrado a cuenta (mover responde igual)
+                                  debajo de lo ya cobrado a cuenta (mover responde igual), y también
+                                  409 si es un traspaso parcial (lineas) de una cuenta con pagos a
+                                  cuenta, con el mismo mensaje que mover: la previsualización valida
+                                  igual que confirmar, antes de que el usuario confirme
 POST  /api/pedidos/:id/mover      { mesa_id }            mueve, o junta si la mesa destino está ocupada
                                   { mesa_id, lineas: [ids] }  traspasa solo esas líneas
                                   (al cambiar de zona, lo sin enviar se recalcula al precio de la
@@ -160,7 +232,8 @@ GET   /api/pedidos/:id/ticket     → { texto }   texto del ticket (o de la prof
 El pedido completo:
 
 ```json
-{ "id": 12, "mesa_id": 3, "mesa_nombre": "3", "estado": "abierto|cobrado|anulado", "comensales": 2,
+{ "id": 12, "mesa_id": 3, "mesa_nombre": "3", "barra_numero": null, "apodo": "solo grupos de barra",
+  "color": "solo grupos de barra", "estado": "abierto|cobrado|anulado", "comensales": 2,
   "subtotal": 3590, "descuento_pct": 0, "descuento": 0, "total": 3590, "pagado": 0, "pendiente": 3590,
   "version": 7, "usuario_nombre": "Laura", "abierto_en": "...", "serie": null, "numero": null,
   "lineas": [{ "id", "producto_id", "nombre", "cantidad", "precio_unitario", "impuesto_pct",
@@ -573,7 +646,8 @@ Cada mensaje tiene la forma `{ "tipo": "...", "datos": {...}, "ts": 176538960000
 | tipo | datos | Qué hacer |
 |------|-------|-----------|
 | `sala` | `{}` | Recargar `GET /api/sala` |
-| `pedido` | `{ id, mesa_id, estado, version }` | Si tienes ese pedido abierto y la `version` es distinta, recargarlo. Si `estado` no es `abierto`, cerrarlo |
+| `barra` | `{}` | Recargar `GET /api/barra` y favoritos (grupos, consumiciones y cobros) |
+| `pedido` | `{ id, mesa_id, barra_numero, estado, version }` | Si tienes ese pedido abierto y la `version` es distinta, recargarlo. Si `estado` no es `abierto`, cerrarlo |
 | `catalogo` | `{ tabla, id }` | Sincronizar el catálogo |
 | `caja` | `{ turno_id }` | Recargar el estado de la caja |
 | `comanda` | `{ pedido_id, mesa_id, tiempos, marcha, cambio? }` | Se ha enviado/marchado una comanda a cocina (o un cambio de plato) |

@@ -372,7 +372,7 @@ test('migración v3 sobre una base v2', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       assert.equal(db.get('SELECT tiempo_defecto FROM familias WHERE id = 1').tiempo_defecto, 1);
       const linea = db.get('SELECT tiempo, marchado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 1);
@@ -851,7 +851,7 @@ test('migración v4 sobre una base v3', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       const linea = db.get('SELECT tiempo, estado_cocina, preparando_en, listo_en, servido_en, anulado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 2);
       assert.equal(linea.estado_cocina, 'pendiente');
@@ -1085,7 +1085,7 @@ test('migración v5 sobre una base v4', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       const columnas = db.all('PRAGMA table_info(trabajos_impresion)').map((c) => c.name);
       for (const col of ['impresora_id', 'impresora_nombre', 'tipo_impresora', 'direccion', 'ancho_caracteres',
         'tipo', 'pedido_id', 'texto', 'estado', 'intentos', 'ultimo_error', 'creado_en',
@@ -1143,7 +1143,7 @@ test('copias: listar con resumen, permisos y copia manual auditada', async () =>
     assert.equal(creada.estado, 200);
     assert.match(creada.datos.nombre, /^tikeo-.*\.db$/);
     assert.equal(creada.datos.resumen.negocio, 'Mi Restaurante');
-    assert.equal(creada.datos.resumen.version_esquema, 8);
+    assert.equal(creada.datos.resumen.version_esquema, 10);
     assert.ok(creada.datos.resumen.productos > 20);
     assert.ok(creada.datos.resumen.mesas > 0);
 
@@ -1299,8 +1299,8 @@ test('estado del sistema, logs sin secretos y diagnóstico', async () => {
     assert.equal(estado.estado, 200);
     assert.equal(estado.datos.version_api, 1);
     assert.ok(estado.datos.version_app);
-    assert.equal(estado.datos.version_esquema, 8);
-    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.equal(estado.datos.version_esquema, 10);
+    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     assert.ok(estado.datos.tamano_db_bytes > 0);
     assert.ok(estado.datos.ultimo_backup.nombre.endsWith('.db'));
     assert.ok(estado.datos.ultimo_backup.antiguedad_horas < 1);
@@ -2086,7 +2086,7 @@ test('migración v6 sobre una base v5', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       const tablas = db.all("SELECT name FROM sqlite_master WHERE type = 'table'").map((t) => t.name);
       for (const tabla of ['menus', 'menu_grupos', 'menu_grupo_productos'])
         assert.ok(tablas.includes(tabla), `falta la tabla ${tabla}`);
@@ -2899,12 +2899,24 @@ test('zonas: cambiar una zona avisa a sala y catálogo; mover no baja de lo cobr
     const terraza = sala.zonas.find((z) => z.nombre === 'Terraza');
 
     // Renombrar una zona llega como 'sala' (plano) y 'catalogo' (precios).
+    // Se espera a que lleguen AMBOS eventos con un límite, sin dormir un
+    // tiempo fijo: bajo carga en CI el aviso puede tardar más de 200 ms y
+    // el test fallaba de forma intermitente.
     ws = new WebSocket(`ws://127.0.0.1:${srv4.puerto}/ws?token=${admin}`);
     const tipos = new Set();
-    ws.on('message', (m) => tipos.add(JSON.parse(m).tipo));
+    const ambosEventos = new Promise((ok, mal) => {
+      const limite = setTimeout(
+        () => mal(new Error(`No llegaron sala+catalogo; llegaron: ${[...tipos].join(', ') || 'ninguno'}`)),
+        5000
+      );
+      ws.on('message', (m) => {
+        tipos.add(JSON.parse(m).tipo);
+        if (tipos.has('sala') && tipos.has('catalogo')) { clearTimeout(limite); ok(); }
+      });
+    });
     await new Promise((ok) => ws.once('message', ok)); // 'hola'
     await api4('PUT', `/zonas/${terraza.id}`, { nombre: 'Terraza' }, admin);
-    await new Promise((ok) => setTimeout(ok, 200));
+    await ambosEventos;
     assert.ok(tipos.has('sala'), 'el plano de sala se entera del cambio de zona');
     assert.ok(tipos.has('catalogo'));
 
@@ -2930,4 +2942,467 @@ test('zonas: cambiar una zona avisa a sala y catálogo; mover no baja de lo cobr
     ws?.terminate();
     await srv4.cerrar();
   }
+});
+
+// Servidor propio en memoria para los tests de barra (no comparten estado
+// con el servidor principal ni entre sí).
+async function servidorPropio() {
+  const s = await crearServidor({ ficheroDb: ':memory:', puerto: 0, host: '127.0.0.1', log: () => {} });
+  const baseS = `http://127.0.0.1:${s.puerto}/api`;
+  const apiS = async (metodo, ruta, cuerpo, token) => {
+    const r = await fetch(baseS + ruta, {
+      method: metodo,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+    });
+    return { estado: r.status, datos: await r.json().catch(() => ({})) };
+  };
+  const admin = (await apiS('POST', '/auth/login', { pin: '1234' }, null)).datos.token;
+  const camarero = (await apiS('POST', '/auth/login', { pin: '1111' }, null)).datos.token;
+  return { srv: s, api: apiS, admin, camarero };
+}
+
+test('barra por grupos: número, color, apodo, precio zona Barra y sala', async () => {
+  const { srv: srvB, api: apiB, admin, camarero } = await servidorPropio();
+  try {
+    const sala0 = (await apiB('GET', '/sala', null, admin)).datos;
+    const salon = sala0.zonas.find((z) => z.nombre === 'Salón');
+    const zonaBarra = sala0.zonas.find((z) => z.nombre === 'Barra');
+    assert.deepEqual(sala0.barra, { grupos: 0, total: 0 });
+    // Zona Barra +10 %; el café lleva precio propio en Barra (2,00 €).
+    await apiB('PUT', `/zonas/${zonaBarra.id}`, { recargo_tipo: 'porcentaje', recargo_valor: 10 }, admin);
+    const cat = (await apiB('GET', '/catalogo', null, admin)).datos;
+    const cana = cat.productos.find((p) => p.nombre === 'Cerveza caña'); // 2,20
+    const cafe = cat.productos.find((p) => p.nombre === 'Café solo'); // 1,40
+    await apiB('PUT', `/productos/${cafe.id}`, { precios_zona: { [zonaBarra.id]: 200 } }, admin);
+
+    // +Nuevo grupo sin teclear: número y color derivados, sin apodo.
+    let r = await apiB('POST', '/barra/grupos', {}, camarero);
+    assert.equal(r.estado, 201);
+    const g1 = r.datos;
+    assert.equal(g1.barra_numero, 1);
+    assert.equal(g1.nombre, 'Barra 1');
+    assert.equal(g1.apodo, '');
+    assert.equal(g1.color, '#e5484d');
+    assert.equal(g1.zona_nombre, 'Barra');
+    const g2 = (await apiB('POST', '/barra/grupos', { apodo: 'Manolo' }, camarero)).datos;
+    assert.equal(g2.barra_numero, 2);
+    assert.equal(g2.color, '#3b82f6');
+    assert.equal(g2.nombre, 'Barra 2 · Manolo');
+    const g3 = (await apiB('POST', '/barra/grupos', {}, camarero)).datos;
+    assert.equal(g3.barra_numero, 3);
+
+    // Precios de la zona Barra: caña con recargo (242), café precio propio (200).
+    r = await apiB('POST', `/pedidos/${g1.id}/lineas`,
+      { lineas: [{ producto_id: cana.id }, { producto_id: cafe.id, cantidad: 2 }] }, camarero);
+    assert.equal(r.datos.total, 242 + 400);
+    assert.equal(r.datos.zona_id, zonaBarra.id);
+
+    // Apodo opcional: poner, renombrar con el nombre completo y quitar.
+    r = await apiB('PATCH', `/pedidos/${g2.id}`, { apodo: 'Los de la gorra' }, camarero);
+    assert.equal(r.datos.nombre, 'Barra 2 · Los de la gorra');
+    assert.equal(r.datos.apodo, 'Los de la gorra');
+    r = await apiB('PATCH', `/pedidos/${g2.id}`, { nombre: 'Barra 2 · Carmen' }, camarero);
+    assert.equal(r.datos.apodo, 'Carmen', 'renombrar desde la cuenta completa no duplica el prefijo');
+    r = await apiB('PATCH', `/pedidos/${g2.id}`, { apodo: '' }, camarero);
+    assert.equal(r.datos.nombre, 'Barra 2');
+    assert.equal(r.datos.apodo, '');
+
+    // GET /barra por antigüedad, con consumiciones y siguiente número.
+    const lista = (await apiB('GET', '/barra', null, camarero)).datos;
+    assert.deepEqual(lista.grupos.map((g) => g.numero), [1, 2, 3]);
+    assert.equal(lista.grupos[0].consumiciones, 3);
+    assert.equal(lista.grupos[0].total, 642);
+    assert.equal(lista.total_abierto, 642);
+    assert.equal(lista.siguiente_numero, 4);
+    assert.equal(lista.zona.id, zonaBarra.id);
+
+    // Sala: los grupos no salen en sin_mesa, pero cuentan en el abierto.
+    const directa = (await apiB('POST', '/pedidos', { nombre: 'Para llevar' }, camarero)).datos;
+    const sala = (await apiB('GET', '/sala', null, admin)).datos;
+    assert.deepEqual(sala.sin_mesa.map((p) => p.pedido_id), [directa.id]);
+    assert.deepEqual(sala.barra, { grupos: 3, total: 642 });
+
+    // Cobrar exacto: el grupo desaparece y su número se reutiliza.
+    await apiB('POST', '/caja/abrir', { fondo_inicial: 0 }, admin);
+    const efectivo = cat.metodos_pago.find((m) => m.tipo === 'efectivo');
+    const tarjeta = cat.metodos_pago.find((m) => m.tipo === 'tarjeta');
+    r = await apiB('POST', `/pedidos/${g1.id}/cobrar`,
+      { pagos: [{ metodo_pago_id: efectivo.id, importe: 642, entregado: 642 }] }, camarero);
+    assert.equal(r.datos.cerrado, true);
+    assert.equal(r.datos.pedido.barra_numero, 1, 'el ticket conserva su número de barra');
+    assert.deepEqual((await apiB('GET', '/barra', null, admin)).datos.grupos.map((g) => g.numero), [2, 3]);
+    const gNuevo = (await apiB('POST', '/barra/grupos', {}, camarero)).datos;
+    assert.equal(gNuevo.barra_numero, 1, 'número libre más bajo reutilizable');
+    assert.equal(gNuevo.color, '#e5484d', 'mismo número, mismo color');
+
+    // Informe por zona: la venta del grupo cuenta como Barra.
+    const hoy = new Date(); const iso = (f) => f.toISOString().slice(0, 10);
+    const inf = (await apiB('GET', `/informes/periodo?desde=${iso(hoy)}&hasta=${iso(hoy)}`, null, admin)).datos;
+    assert.deepEqual(inf.por_zona.find((z) => z.nombre === 'Barra'), { nombre: 'Barra', tickets: 1, total: 642 });
+
+    // Partir al cobrar: se cobra 1 de 3 cañas y el grupo sigue abierto.
+    await apiB('POST', `/pedidos/${g3.id}/lineas`, { lineas: [{ producto_id: cana.id, cantidad: 3 }] }, camarero);
+    const lineaG3 = (await apiB('GET', `/pedidos/${g3.id}`, null, admin)).datos.lineas[0];
+    r = await apiB('POST', `/pedidos/${g3.id}/cobrar`,
+      { lineas: [{ id: lineaG3.id, cantidad: 1 }], pagos: [{ metodo_pago_id: tarjeta.id }] }, camarero);
+    assert.equal(r.datos.cerrado, true);
+    assert.equal(r.datos.pedido.total, 242);
+    const quedaG3 = (await apiB('GET', `/pedidos/${g3.id}`, null, admin)).datos;
+    assert.equal(quedaG3.estado, 'abierto');
+    assert.equal(quedaG3.barra_numero, 3);
+    assert.equal(quedaG3.total, 484);
+
+    // Pasar a mesa: la previsualización recalcula lo sin enviar a la zona
+    // destino (café 200 en Barra -> 140 en Salón) antes de confirmar.
+    await apiB('POST', `/pedidos/${g2.id}/lineas`, { lineas: [{ producto_id: cafe.id }] }, camarero);
+    const mesaSalon = salon.mesas[0];
+    const previa = (await apiB('POST', `/pedidos/${g2.id}/mover/previsualizar`,
+      { mesa_id: mesaSalon.id }, camarero)).datos;
+    assert.equal(previa.total_antes, 200);
+    assert.equal(previa.total_despues, 140);
+    assert.equal(previa.cambios.length, 1);
+    r = await apiB('POST', `/pedidos/${g2.id}/mover`, { mesa_id: mesaSalon.id }, camarero);
+    assert.equal(r.datos.id, g2.id);
+    assert.equal(r.datos.mesa_id, mesaSalon.id);
+    assert.equal(r.datos.barra_numero, null, 'al pasar a mesa deja de ser grupo y libera el número');
+    assert.equal(r.datos.total, 140);
+    assert.equal(r.datos.zona_nombre, 'Salón');
+    assert.deepEqual((await apiB('GET', '/barra', null, admin)).datos.grupos.map((g) => g.numero), [3, 1],
+      'quedan el 3 y el 1 reutilizado, por antigüedad');
+    const gOtro = (await apiB('POST', '/barra/grupos', {}, camarero)).datos;
+    assert.equal(gOtro.barra_numero, 2, 'el 2 liberado al pasar a mesa es el siguiente');
+
+    // Juntar con una mesa ocupada: las líneas viajan y el grupo desaparece.
+    await apiB('POST', `/pedidos/${gOtro.id}/lineas`, { lineas: [{ producto_id: cafe.id }] }, camarero);
+    r = await apiB('POST', `/pedidos/${gOtro.id}/mover`, { mesa_id: mesaSalon.id }, camarero);
+    assert.equal(r.datos.id, g2.id, 'se junta en la cuenta de la mesa');
+    assert.equal(r.datos.total, 140 + 140, 'el café sin enviar se recalcula a Salón al juntar');
+    assert.equal((await apiB('GET', `/pedidos/${gOtro.id}`, null, admin)).estado, 404);
+  } finally {
+    await srvB.cerrar();
+  }
+});
+
+test('barra: favoritos dinámicos por más vendidos recientes con recencia', async () => {
+  const { srv: srvF, api: apiF, admin, camarero } = await servidorPropio();
+  try {
+    const cat = (await apiF('GET', '/catalogo', null, admin)).datos;
+    const prod = (nombre) => cat.productos.find((p) => p.nombre === nombre);
+    const fecha = (horasAtras) => {
+      const d = new Date(Date.now() - horasAtras * 3600 * 1000);
+      const p2 = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+    };
+    // Sembrar ventas y envejecer las líneas: café 20 hace 10 días,
+    // agua 5 hace 2 días, tercio 4 hace 12 h, caña 3 ahora, entrecot 50
+    // ahora (modificador obligatorio: nunca favorito de un toque).
+    const venta = async (producto, cantidad, horasAtras) => {
+      const p = (await apiF('POST', '/pedidos', { nombre: 'Venta siembra' }, camarero)).datos;
+      const mods = producto.nombre === 'Entrecot'
+        ? [cat.modificadores.find((m) => m.nombre === 'Al punto').id] : [];
+      await apiF('POST', `/pedidos/${p.id}/lineas`,
+        { lineas: [{ producto_id: producto.id, cantidad, modificadores: mods }] }, camarero);
+      srvF.db.run('UPDATE lineas_pedido SET creado_en = ? WHERE pedido_id = ?', fecha(horasAtras), p.id);
+    };
+    await venta(prod('Café solo'), 20, 240);
+    await venta(prod('Agua 50cl'), 5, 48);
+    await venta(prod('Cerveza tercio'), 4, 12);
+    await venta(prod('Cerveza caña'), 3, 0);
+    await venta(prod('Entrecot'), 50, 0);
+
+    let fav = (await apiF('GET', '/barra/favoritos?limite=9', null, camarero)).datos;
+    // Peso con vida media 48 h: tercio 4·0,84≈3,36 > caña 3 > agua 5·0,5=2,5
+    // > café 20·0,5^5≈0,63. La recencia manda sobre el volumen antiguo.
+    assert.deepEqual(fav.slice(0, 4).map((f) => f.nombre),
+      ['Cerveza tercio', 'Cerveza caña', 'Agua 50cl', 'Café solo']);
+    assert.ok(fav.slice(0, 4).every((f) => f.origen === 'ventas'));
+    assert.ok(!fav.some((f) => f.nombre === 'Entrecot'), 'con modificador obligatorio no es favorito');
+    // El resto se rellena con la carta en su orden (bebidas primero).
+    assert.equal(fav[4].origen, 'carta');
+    assert.equal(fav[4].nombre, 'Coca-Cola');
+    assert.equal(fav.length, 9);
+    assert.equal((await apiF('GET', '/barra/favoritos?limite=3', null, camarero)).datos.length, 3);
+
+    // Precio del favorito = precio de la zona Barra si existe.
+    const zonaBarra = (await apiF('GET', '/sala', null, admin)).datos.zonas.find((z) => z.nombre === 'Barra');
+    await apiF('PUT', `/zonas/${zonaBarra.id}`, { recargo_tipo: 'importe', recargo_valor: 30 }, admin);
+    fav = (await apiF('GET', '/barra/favoritos?limite=9', null, camarero)).datos;
+    const canaFav = fav.find((f) => f.nombre === 'Cerveza caña');
+    assert.equal(canaFav.precio_normal, 220);
+    assert.equal(canaFav.precio, 250);
+
+    // Agotado (86): sale de favoritos aunque sea el más vendido.
+    await apiF('PUT', `/productos/${prod('Cerveza tercio').id}`, { disponible: 0 }, admin);
+    fav = (await apiF('GET', '/barra/favoritos?limite=9', null, camarero)).datos;
+    assert.ok(!fav.some((f) => f.nombre === 'Cerveza tercio'));
+    assert.equal(fav[0].nombre, 'Cerveza caña');
+  } finally {
+    await srvF.cerrar();
+  }
+});
+
+test('mover: la previsualización de un traspaso parcial con pagos avisa 409 como mover', async () => {
+  const { srv: srvP, api: apiP, admin, camarero } = await servidorPropio();
+  try {
+    const cat = (await apiP('GET', '/catalogo', null, admin)).datos;
+    const cafe = cat.productos.find((p) => p.nombre === 'Café solo');
+    const tarjeta = cat.metodos_pago.find((m) => m.tipo === 'tarjeta');
+    const mesas = (await apiP('GET', '/sala', null, admin)).datos.zonas[0].mesas;
+    const p = (await apiP('POST', '/pedidos', { mesa_id: mesas[0].id }, camarero)).datos;
+    await apiP('POST', `/pedidos/${p.id}/lineas`, { lineas: [{ producto_id: cafe.id, cantidad: 2 }] }, camarero);
+    await apiP('POST', '/caja/abrir', { fondo_inicial: 0 }, admin);
+    const pago = await apiP('POST', `/pedidos/${p.id}/cobrar`,
+      { pagos: [{ metodo_pago_id: tarjeta.id, importe: 100 }] }, camarero);
+    assert.equal(pago.datos.cerrado, false);
+    const linea = (await apiP('GET', `/pedidos/${p.id}`, null, admin)).datos.lineas[0];
+
+    const previa = await apiP('POST', `/pedidos/${p.id}/mover/previsualizar`,
+      { mesa_id: mesas[1].id, lineas: [linea.id] }, camarero);
+    assert.equal(previa.estado, 409, 'la previsualización ya avisa, antes de confirmar');
+    assert.equal(previa.datos.error, 'No se pueden traspasar líneas de una cuenta con pagos a cuenta');
+    const mover = await apiP('POST', `/pedidos/${p.id}/mover`,
+      { mesa_id: mesas[1].id, lineas: [linea.id] }, camarero);
+    assert.equal(mover.estado, 409);
+    assert.equal(mover.datos.error, previa.datos.error, 'mismo mensaje en previsualizar y en mover');
+    // Mover la cuenta entera sí vale: los pagos a cuenta viajan con ella.
+    const previaEntera = await apiP('POST', `/pedidos/${p.id}/mover/previsualizar`,
+      { mesa_id: mesas[1].id }, camarero);
+    assert.equal(previaEntera.estado, 200);
+  } finally {
+    await srvP.cerrar();
+  }
+});
+
+test('migración v9 barra sobre base existente con la v8 quemada', async () => {
+  const fs2 = require('node:fs'); const os2 = require('node:os'); const path2 = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRACIONES } = require('../server/db/schema');
+  const { abrirBaseDatos } = require('../server/db');
+  for (const v8Quemada of [true, false]) {
+    const dir = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'tikeo-v9-'));
+    const fichero = path2.join(dir, 'tikeo.db');
+    try {
+      // Base existente: migraciones 1-7 y la v8 quemada por la 0.3b de
+      // alérgenos descartada (o la v8 real de precios por zona), con una
+      // cuenta abierta de mesa que debe sobrevivir intacta.
+      const vieja = new DatabaseSync(fichero);
+      vieja.exec('CREATE TABLE migraciones (version INTEGER PRIMARY KEY, nombre TEXT, aplicada_en TEXT)');
+      for (const m of MIGRACIONES.filter((x) => x.version <= 7)) {
+        vieja.exec(m.sql);
+        vieja.prepare('INSERT INTO migraciones (version, nombre) VALUES (?, ?)').run(m.version, m.nombre);
+      }
+      if (v8Quemada) {
+        vieja.exec('ALTER TABLE productos ADD COLUMN alergenos_json TEXT');
+        vieja.prepare("INSERT INTO migraciones (version, nombre) VALUES (8, 'alergenos')").run();
+      } else {
+        vieja.exec(MIGRACIONES.find((x) => x.version === 8).sql);
+        vieja.prepare("INSERT INTO migraciones (version, nombre) VALUES (8, 'precios por zona')").run();
+      }
+      vieja.exec("INSERT INTO usuarios (id, nombre, pin_hash, rol) VALUES (1, 'Admin', 'x:y', 'admin')");
+      vieja.exec("INSERT INTO zonas (id, nombre, orden) VALUES (1, 'Salón', 1), (2, 'Barra', 2)");
+      vieja.exec("INSERT INTO mesas (id, zona_id, nombre) VALUES (1, 1, '1')");
+      vieja.exec("INSERT INTO pedidos (id, mesa_id, estado, total) VALUES (1, 1, 'abierto', 1400)");
+      vieja.close();
+
+      for (let i = 0; i < 2; i++) {
+        const db = abrirBaseDatos(fichero);
+        assert.ok(db.all('PRAGMA table_info(pedidos)').some((c) => c.name === 'barra_numero'),
+          `v9 aplicada (v8 quemada: ${v8Quemada}, arranque ${i + 1})`);
+        assert.ok(db.get("SELECT 1 AS x FROM sqlite_master WHERE type='index' AND name='idx_pedido_abierto_barra'"));
+        assert.equal(db.get('SELECT nombre FROM migraciones WHERE version = 9').nombre, 'barra por grupos');
+        assert.deepEqual(db.all('SELECT * FROM producto_precios_zona'), [], 'la reparación v8 sigue funcionando');
+        const intacta = db.get('SELECT mesa_id, total, barra_numero FROM pedidos WHERE id = 1');
+        assert.equal(intacta.mesa_id, 1);
+        assert.equal(intacta.total, 1400);
+        assert.equal(intacta.barra_numero, null);
+        db.close();
+      }
+    } finally { fs2.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('barra: las raciones salen solas a cocina al tocarlas y las bebidas no', async () => {
+  const { srv: srvC, api: apiC, admin, camarero } = await servidorPropio();
+  try {
+    const cat = (await apiC('GET', '/catalogo', null, admin)).datos;
+    const prod = (n) => cat.productos.find((p) => p.nombre === n);
+    const cana = prod('Cerveza caña'), croquetas = prod('Croquetas caseras'), calamares = prod('Calamares');
+    assert.equal(cana.a_cocina, 0, 'la caña va a la estación Barra');
+    assert.equal(croquetas.a_cocina, 1, 'las croquetas van a la estación Cocina');
+    const fav = (await apiC('GET', '/barra/favoritos?limite=24', null, camarero)).datos;
+    assert.equal(fav.find((f) => f.nombre === 'Croquetas caseras').a_cocina, 1);
+    assert.equal(fav.find((f) => f.nombre === 'Cerveza caña').a_cocina, 0);
+
+    const g = (await apiC('POST', '/barra/grupos', { apodo: 'Los de la gorra' }, camarero)).datos;
+
+    // Bebida: queda pendiente en la cuenta, sin comanda ni KDS.
+    let r = await apiC('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: cana.id }] }, camarero);
+    assert.equal(r.estado, 200);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 0);
+    assert.equal(r.datos.lineas.find((l) => l.producto_id === cana.id).estado, 'pendiente');
+    let kds = (await apiC('GET', '/cocina', null, camarero)).datos;
+    assert.ok(!kds.comandas.some((t) => t.pedido_id === g.id), 'sin raciones no hay tarjeta en cocina');
+
+    // Ración: sale sola a cocina en el toque, con comanda del grupo.
+    r = await apiC('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: croquetas.id }] }, camarero);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 1);
+    assert.equal(r.datos.auto_envio_cocina.comandas.length, 1);
+    assert.equal(r.datos.auto_envio_cocina.comandas[0].impresora, 'Cocina');
+    assert.match(r.datos.auto_envio_cocina.comandas[0].texto, /BARRA 1 · LOS DE LA GORRA/);
+    assert.match(r.datos.auto_envio_cocina.comandas[0].texto, /Croquetas caseras/);
+    const lineaCroq = r.datos.lineas.find((l) => l.producto_id === croquetas.id);
+    assert.equal(lineaCroq.estado, 'enviado');
+    assert.ok(lineaCroq.enviado_en);
+    assert.equal(lineaCroq.estacion_cocina, 1);
+    assert.equal(r.datos.lineas.find((l) => l.producto_id === cana.id).estado, 'pendiente',
+      'la bebida no se arrastra con la ración');
+
+    // KDS: una tarjeta del grupo, solo con la ración.
+    kds = (await apiC('GET', '/cocina', null, camarero)).datos;
+    const tarjeta = kds.comandas.find((t) => t.pedido_id === g.id);
+    assert.ok(tarjeta, 'tarjeta del grupo en cocina');
+    assert.equal(tarjeta.barra_numero, 1);
+    assert.equal(tarjeta.nombre, 'Barra 1 · Los de la gorra');
+    assert.deepEqual(tarjeta.lineas.map((l) => l.nombre), ['Croquetas caseras']);
+    assert.equal(tarjeta.pendientes_envio, 1, 'la caña cuenta como pendiente, no como plato');
+
+    // Segundo toque: otra línea enviada; el KDS las agrupa «2×».
+    r = await apiC('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: croquetas.id }] }, camarero);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 1);
+    kds = (await apiC('GET', '/cocina', null, camarero)).datos;
+    const gruposKds = kds.comandas.find((t) => t.pedido_id === g.id).secciones[0].grupos;
+    assert.equal(gruposKds.length, 1);
+    assert.equal(gruposKds[0].cantidad, 2);
+
+    // Una ración pendiente de antes (cuenta completa) no se arrastra al
+    // tocar otra cosa; solo sale la del toque.
+    await apiC('POST', `/pedidos/${g.id}/lineas`, { lineas: [{ producto_id: calamares.id }] }, camarero);
+    r = await apiC('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: cana.id }] }, camarero);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 0);
+    assert.equal(r.datos.lineas.find((l) => l.producto_id === calamares.id).estado, 'pendiente');
+    r = await apiC('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: calamares.id }] }, camarero);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 1);
+    const calas = r.datos.lineas.filter((l) => l.producto_id === calamares.id);
+    assert.deepEqual(calas.map((l) => l.estado).sort(), ['enviado', 'pendiente'],
+      'sale solo la ración tocada, la pendiente sigue esperando');
+
+    // La ruta de barra no vale para una mesa.
+    const mesa = (await apiC('GET', '/sala', null, admin)).datos.zonas[0].mesas[0];
+    const pm = (await apiC('POST', '/pedidos', { mesa_id: mesa.id }, camarero)).datos;
+    r = await apiC('POST', `/barra/grupos/${pm.id}/lineas`,
+      { lineas: [{ producto_id: croquetas.id }] }, camarero);
+    assert.equal(r.estado, 409);
+  } finally {
+    await srvC.cerrar();
+  }
+});
+
+test('barra: corregir una ración ya en cocina anula una unidad y avisa a cocina', async () => {
+  const { srv: srvQ, api: apiQ, admin, camarero } = await servidorPropio();
+  try {
+    const cat = (await apiQ('GET', '/catalogo', null, admin)).datos;
+    const prod = (n) => cat.productos.find((p) => p.nombre === n);
+    const cana = prod('Cerveza caña'), croquetas = prod('Croquetas caseras');
+    const g = (await apiQ('POST', '/barra/grupos', {}, camarero)).datos;
+    await apiQ('POST', `/barra/grupos/${g.id}/lineas`, { lineas: [{ producto_id: cana.id, cantidad: 2 }] }, camarero);
+    let r = await apiQ('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: croquetas.id }, { producto_id: croquetas.id }] }, camarero);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 2, 'dos raciones en un toque salen juntas');
+    const totalAntes = r.datos.total;
+    const croq = r.datos.lineas.filter((l) => l.producto_id === croquetas.id);
+
+    // Camarero corrige una ya enviada (aún no lista): anulada con aviso.
+    r = await apiQ('POST', `/barra/grupos/${g.id}/quitar`, { linea_id: croq[0].id }, camarero);
+    assert.equal(r.estado, 200);
+    assert.equal(r.datos.correccion.anulada, true);
+    assert.match(r.datos.correccion.comanda.texto, /ANULACIÓN/);
+    assert.match(r.datos.correccion.comanda.texto, /NO PREPARAR: 1 x Croquetas caseras/);
+    assert.equal(r.datos.total, totalAntes - croquetas.precio);
+    assert.equal(r.datos.lineas.find((l) => l.id === croq[0].id).estado, 'anulado');
+    assert.equal(r.datos.lineas.find((l) => l.id === croq[1].id).estado, 'enviado');
+    const aud = srvQ.db.get(
+      "SELECT detalle FROM auditoria WHERE accion = 'anular_linea' AND entidad_id = ?", croq[0].id);
+    assert.match(aud.detalle, /Corrección en barra/);
+    // KDS: la anulada se ve como aviso y queda una activa.
+    let kds = (await apiQ('GET', '/cocina', null, camarero)).datos;
+    let tarjeta = kds.comandas.find((t) => t.pedido_id === g.id);
+    assert.equal(tarjeta.lineas.filter((l) => l.anulada).length, 1);
+    assert.equal(tarjeta.progreso.total, 1);
+
+    // Bebida pendiente: quitar baja la cantidad, sin anulación.
+    const lineaCana = r.datos.lineas.find((l) => l.producto_id === cana.id);
+    r = await apiQ('POST', `/barra/grupos/${g.id}/quitar`, { linea_id: lineaCana.id }, camarero);
+    assert.equal(r.datos.correccion.anulada, false);
+    assert.equal(r.datos.lineas.find((l) => l.id === lineaCana.id).cantidad, 1);
+
+    // Ya lista en cocina: desde Barra no se toca (encargado, cuenta completa).
+    await apiQ('POST', `/cocina/lineas/${croq[1].id}/estado`, { estado_cocina: 'en_preparacion' }, camarero);
+    await apiQ('POST', `/cocina/lineas/${croq[1].id}/estado`, { estado_cocina: 'listo' }, camarero);
+    r = await apiQ('POST', `/barra/grupos/${g.id}/quitar`, { linea_id: croq[1].id }, camarero);
+    assert.equal(r.estado, 409);
+    assert.match(r.datos.error, /ya está listo en cocina/);
+    const sigue = (await apiQ('GET', `/pedidos/${g.id}`, null, admin)).datos;
+    assert.equal(sigue.lineas.find((l) => l.id === croq[1].id).estado, 'enviado', 'no se anuló nada');
+
+    // Línea de otro grupo o inexistente: 404.
+    const g2 = (await apiQ('POST', '/barra/grupos', {}, camarero)).datos;
+    r = await apiQ('POST', `/barra/grupos/${g2.id}/quitar`, { linea_id: croq[1].id }, camarero);
+    assert.equal(r.estado, 404);
+
+    // Línea enviada de cantidad 2: corregir parte la línea, una anulada
+    // y la otra sigue en cocina.
+    r = await apiQ('POST', `/barra/grupos/${g2.id}/lineas`,
+      { lineas: [{ producto_id: croquetas.id, cantidad: 2 }] }, camarero);
+    const lineaDoble = r.datos.lineas.find((l) => l.producto_id === croquetas.id);
+    assert.equal(lineaDoble.cantidad, 2);
+    r = await apiQ('POST', `/barra/grupos/${g2.id}/quitar`, { linea_id: lineaDoble.id }, camarero);
+    assert.equal(r.datos.correccion.anulada, true);
+    const partes = r.datos.lineas.filter((l) => l.producto_id === croquetas.id);
+    assert.deepEqual(partes.map((l) => [l.estado, l.cantidad]).sort(),
+      [['anulado', 1], ['enviado', 1]]);
+    assert.equal(r.datos.total, croquetas.precio);
+  } finally {
+    await srvQ.cerrar();
+  }
+});
+
+test('migración v10 estaciones de cocina sobre base existente', async () => {
+  const fs3 = require('node:fs'); const os3 = require('node:os'); const path3 = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRACIONES } = require('../server/db/schema');
+  const { abrirBaseDatos } = require('../server/db');
+  const dir = fs3.mkdtempSync(path3.join(os3.tmpdir(), 'tikeo-v10-'));
+  const fichero = path3.join(dir, 'tikeo.db');
+  try {
+    // Base existente hasta la v9, con estaciones ya configuradas a mano:
+    // «Cocina» y «Cocina fría» deben quedar marcadas; «Barra» y la de
+    // tickets, no. Los datos no se tocan.
+    const vieja = new DatabaseSync(fichero);
+    vieja.exec('CREATE TABLE migraciones (version INTEGER PRIMARY KEY, nombre TEXT, aplicada_en TEXT)');
+    for (const m of MIGRACIONES.filter((x) => x.version <= 9)) {
+      vieja.exec(m.sql);
+      vieja.prepare('INSERT INTO migraciones (version, nombre) VALUES (?, ?)').run(m.version, m.nombre);
+    }
+    vieja.exec("INSERT INTO usuarios (id, nombre, pin_hash, rol) VALUES (1, 'Admin', 'x:y', 'admin')");
+    vieja.exec(`INSERT INTO impresoras (id, nombre, tipo, es_tickets) VALUES
+      (1, 'Cocina', 'red', 0), (2, 'Barra', 'red', 0),
+      (3, 'Tickets', 'red', 1), (4, 'Cocina fría', 'ninguna', 0), (5, 'Plancha', 'ninguna', 0)`);
+    vieja.close();
+    for (let i = 0; i < 2; i++) {
+      const db = abrirBaseDatos(fichero);
+      const marcas = Object.fromEntries(
+        db.all('SELECT nombre, es_cocina FROM impresoras').map((x) => [x.nombre, x.es_cocina]));
+      assert.deepEqual(marcas, { Cocina: 1, Barra: 0, Tickets: 0, 'Cocina fría': 1, Plancha: 0 },
+        `v10 aplicada sin tocar datos (arranque ${i + 1})`);
+      assert.equal(db.get('SELECT nombre FROM migraciones WHERE version = 10').nombre,
+        'estaciones de cocina');
+      db.close();
+    }
+  } finally { fs3.rmSync(dir, { recursive: true, force: true }); }
 });

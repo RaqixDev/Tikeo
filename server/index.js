@@ -10,6 +10,7 @@ const { abrirBaseDatos } = require('./db');
 const { Eventos } = require('./eventos');
 const { Impresion } = require('./services/impresion');
 const { ServicioPedidos, exigirRol } = require('./services/pedidos');
+const { ServicioBarra } = require('./services/barra');
 const { ServicioMenus } = require('./services/menus');
 const { preciosZonaDe } = require('./services/preciosZona');
 const { ServicioCaja } = require('./services/caja');
@@ -66,6 +67,7 @@ async function crearServidor({
     alAviso: opcionesCola.alAviso || ((m) => log(m)),
   });
   const pedidos = new ServicioPedidos(db, impresion, eventos, colaImpresion);
+  const barra = new ServicioBarra(db, pedidos, eventos);
   const menus = new ServicioMenus(db, eventos, pedidos, { ahora: relojMenus || undefined });
   const caja = new ServicioCaja(db, impresion, eventos, pedidos);
   const informes = new ServicioInformes(db, pedidos);
@@ -220,14 +222,21 @@ async function crearServidor({
         : db.all(`SELECT * FROM ${tabla} WHERE ${activo} = 1 ORDER BY ${orden}`);
     const productos = sel('productos', 'activo', 'orden, nombre');
     const rel = db.all('SELECT producto_id, grupo_id FROM producto_grupos_modificadores');
+    const familiasCat = sel('familias', 'activa', 'orden, nombre');
+    const estacionesCocina = new Set(db.all(
+      'SELECT id FROM impresoras WHERE activa = 1 AND es_tickets = 0 AND es_cocina = 1'
+    ).map((i) => i.id));
+    const impresoraFamilia = new Map(familiasCat.map((f) => [f.id, f.impresora_id]));
     for (const p of productos) {
       p.grupos_modificadores = rel.filter((r) => r.producto_id === p.id).map((r) => r.grupo_id);
       p.precios_zona = preciosZonaDe(db, 'producto_precios_zona', 'producto_id', p.id);
+      // Desde Barra sale solo a cocina al tocarlo (bebidas no).
+      p.a_cocina = estacionesCocina.has(p.impresora_id ?? impresoraFamilia.get(p.familia_id)) ? 1 : 0;
     }
     res.json({
       generado_en: db.get("SELECT datetime('now','localtime') AS t").t,
       incremental: !!desde,
-      familias: sel('familias', 'activa', 'orden, nombre'),
+      familias: familiasCat,
       productos,
       grupos_modificadores: sel('grupos_modificadores', 'activo', 'orden, nombre'),
       modificadores: sel('modificadores', 'activo', 'grupo_id, orden, nombre'),
@@ -253,13 +262,36 @@ async function crearServidor({
        LEFT JOIN usuarios u ON u.id = p.usuario_id
        WHERE m.activa = 1 ORDER BY m.zona_id, m.id`
     );
+    // Ventas sin mesa: los grupos de barra NO van aquí (tienen su pantalla),
+    // pero su total sí cuenta en el abierto de sala vía `barra`.
     const sinMesa = db.all(
       `SELECT p.id AS pedido_id, p.nombre, p.total, p.abierto_en, p.version, u.nombre AS usuario_nombre
        FROM pedidos p LEFT JOIN usuarios u ON u.id = p.usuario_id
-       WHERE p.estado = 'abierto' AND p.mesa_id IS NULL ORDER BY p.abierto_en`
+       WHERE p.estado = 'abierto' AND p.mesa_id IS NULL AND p.barra_numero IS NULL ORDER BY p.abierto_en`
     );
-    res.json({ zonas: zonas.map((z) => ({ ...z, mesas: mesas.filter((m) => m.zona_id === z.id) })), sin_mesa: sinMesa });
+    const resumenBarra = db.get(
+      `SELECT COUNT(*) AS grupos, COALESCE(SUM(total),0) AS total FROM pedidos
+       WHERE estado = 'abierto' AND barra_numero IS NOT NULL`
+    );
+    res.json({
+      zonas: zonas.map((z) => ({ ...z, mesas: mesas.filter((m) => m.zona_id === z.id) })),
+      sin_mesa: sinMesa,
+      barra: resumenBarra,
+    });
   });
+
+  // ---------- Barra por grupos ----------
+  // Una cuenta por grupo (pedido sin mesa con barra_numero). Cobrar, pasar
+  // a mesa o partir reutilizan las rutas de /pedidos tal cual; añadir y
+  // corregir tienen ruta propia porque lo de cocina sale solo al tocarlo
+  // y su corrección avisa a cocina.
+  api.get('/barra', (req, res) => res.json(barra.listar()));
+  api.post('/barra/grupos', (req, res) => res.status(201).json(barra.crear(req.body || {}, req.ctx)));
+  api.get('/barra/favoritos', (req, res) => res.json(barra.favoritos(req.query.limite)));
+  api.post('/barra/grupos/:id/lineas', async (req, res) =>
+    res.json(await barra.agregarLineas(entero(req.params.id, 'id'), req.body?.lineas, req.ctx)));
+  api.post('/barra/grupos/:id/quitar', async (req, res) =>
+    res.json(await barra.quitarUna(entero(req.params.id, 'id'), req.body?.linea_id, req.ctx)));
 
   // ---------- Pedidos ----------
   const id = (req) => entero(req.params.id, 'id');
@@ -471,6 +503,8 @@ async function crearServidor({
   app.use((e, req, res, next) => {
     if (e instanceof ErrorApi) return res.status(e.estado).json({ error: e.message, codigo: e.codigo });
     if (e.type === 'entity.parse.failed') return res.status(400).json({ error: 'JSON no válido', codigo: 'peticion_invalida' });
+    if (String(e.message).includes('UNIQUE constraint failed: pedidos.barra_numero'))
+      return res.status(409).json({ error: 'Ese número de barra ya está en uso', codigo: 'conflicto' });
     if (String(e.message).includes('UNIQUE constraint failed: pedidos.mesa_id'))
       return res.status(409).json({ error: 'La mesa ya tiene una cuenta abierta', codigo: 'conflicto' });
     if (String(e.message).includes('FOREIGN KEY constraint failed'))
@@ -484,7 +518,7 @@ async function crearServidor({
   eventos.conectar(httpServer, validarToken);
 
   const servidor = {
-    app, db, eventos, pedidos, menus, caja, informes, cocina, colaImpresion, sistema, registro, puerto,
+    app, db, eventos, pedidos, barra, menus, caja, informes, cocina, colaImpresion, sistema, registro, puerto,
     ips: ipsLocales,
     cerrar: () => new Promise((resolve) => {
       colaImpresion.cerrar();
