@@ -237,6 +237,27 @@ function textoCambio(pedido, cambio, impresora, ancho = 42) {
   return r.join('\n');
 }
 
+// Comanda de anulación de una ración de barra corregida tras salir a
+// cocina: papel corto para que cocina no la prepare (o la retire).
+function textoAnulacion(pedido, lineaAnulada, impresora, ancho = 42) {
+  const r = [];
+  r.push(centro(`*** ${impresora.nombre.toUpperCase()} ***`, ancho));
+  r.push('');
+  r.push(centro('*** ANULACIÓN ***', ancho));
+  r.push(pedido.mesa_nombre ? `MESA ${pedido.mesa_nombre}` : (pedido.nombre || 'VENTA DIRECTA').toUpperCase());
+  r.push(linea(new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }), lineaAnulada.usuario_nombre || '', ancho));
+  r.push(sep(ancho, '='));
+  const etiqueta = (ETIQUETAS_TIEMPO[lineaAnulada.tiempo ?? 1] || String(lineaAnulada.tiempo ?? 1)).toUpperCase();
+  r.push(centro(`*** ${etiqueta} ***`, ancho));
+  r.push(`NO PREPARAR: ${cantidadTxt(lineaAnulada.cantidad)} x ${lineaAnulada.nombre}`);
+  for (const m of lineaAnulada.modificadores || []) r.push(`     > ${m.nombre}`);
+  if (lineaAnulada.notas) r.push(`     ! ${lineaAnulada.notas}`);
+  if (lineaAnulada.estado_cocina === 'en_preparacion')
+    r.push('OJO: ya estaba EN PREPARACIÓN');
+  r.push(sep(ancho, '='));
+  return r.join('\n');
+}
+
 // ---- ESC/POS ----
 // Página de códigos PC858 (latín-1 + €) para que salgan bien tildes y eñes.
 const CP858 = {
@@ -297,4 +318,4 @@ class Impresion {
   }
 }
 
-module.exports = { Impresion, textoTicket, textoComanda, textoCambio, desgloseImpuestos, euros, agruparLineas, itemsTicket };
+module.exports = { Impresion, textoTicket, textoComanda, textoCambio, textoAnulacion, desgloseImpuestos, euros, agruparLineas, itemsTicket };

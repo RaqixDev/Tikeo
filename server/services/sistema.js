@@ -518,7 +518,7 @@ class ServicioSistema {
         ? { fichero: pendiente.fichero, copia_previa: pendiente.copia_previa || null, solicitada_en: pendiente.solicitada_en || null }
         : null,
       impresion: this.colaImpresion ? this.colaImpresion.resumen() : null,
-      impresoras: db.all('SELECT id, nombre, tipo, direccion, es_tickets, activa FROM impresoras ORDER BY nombre'),
+      impresoras: db.all('SELECT id, nombre, tipo, direccion, es_tickets, es_cocina, activa FROM impresoras ORDER BY nombre'),
       dispositivos_recientes: db.all(
         `SELECT id, nombre, tipo, ultimo_acceso, ultima_ip, activo FROM dispositivos
          ORDER BY ultimo_acceso DESC LIMIT 10`),

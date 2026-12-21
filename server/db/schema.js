@@ -462,6 +462,21 @@ const MIGRACIONES = [
       CREATE INDEX idx_lineas_producto_fecha ON lineas_pedido(producto_id, creado_en);
     `,
   },
+  {
+    version: 10,
+    nombre: 'estaciones de cocina',
+    // Marca explícita de estación de cocina en impresoras: desde la
+    // pantalla Barra, un producto cuya estación (la suya o la de su
+    // familia) sea de cocina sale solo a cocina al tocarlo; las bebidas
+    // (estación Barra) no. Al migrar se marca la estación que ya se
+    // llama «Cocina» para que funcione sin tocar nada; cualquier otra
+    // (plancha, cocina fría…) se marca en Gestión → Impresoras.
+    sql: `
+      ALTER TABLE impresoras ADD COLUMN es_cocina INTEGER NOT NULL DEFAULT 0;
+      UPDATE impresoras SET es_cocina = 1
+       WHERE es_tickets = 0 AND lower(nombre) LIKE '%cocina%';
+    `,
+  },
 ];
 
 module.exports = { MIGRACIONES };

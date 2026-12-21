@@ -124,8 +124,9 @@ el total abierto de sala.
 ## Barra por grupos
 
 Una cuenta por grupo: un pedido sin mesa con `barra_numero` («Barra 7»). No
-hay tabla nueva; añadir consumiciones, cobrar, pasar a mesa y partir reutilizan
-las rutas de `/api/pedidos` tal cual.
+hay tabla nueva; cobrar, pasar a mesa y partir reutilizan las rutas de
+`/api/pedidos` tal cual. Añadir y corregir tienen ruta propia: lo de cocina
+sale solo al tocarlo y su corrección avisa a cocina.
 
 ```http
 GET  /api/barra            → { grupos: [{ pedido_id, id, numero, barra_numero, nombre, apodo,
@@ -137,8 +138,13 @@ POST /api/barra/grupos     { apodo? }  → 201 pedido completo (sin teclear: nú
                                más bajo y color derivado del número; el apodo es opcional)
 GET  /api/barra/favoritos?limite=9
                            → [{ producto_id, nombre, nombre_corto, familia_id, precio,
-                                precio_normal, origen: "ventas"|"carta",
+                                precio_normal, a_cocina, origen: "ventas"|"carta",
                                 unidades_recientes, peso_reciente }]
+POST /api/barra/grupos/:id/lineas   { lineas: [...] }
+                           → pedido completo + auto_envio_cocina:
+                             { enviadas, linea_ids, comandas }
+POST /api/barra/grupos/:id/quitar   { linea_id }
+                           → pedido completo + correccion: { anulada, comanda }
 ```
 
 - Los grupos van **ordenados por antigüedad**. `color` se deriva del número
@@ -163,10 +169,22 @@ GET  /api/barra/favoritos?limite=9
   (`origen: "carta"`). Nunca entran agotados, desactivados, precio libre ni
   productos con modificadores obligatorios: un favorito es un toque y dentro.
   `precio` ya es el de la zona Barra si existe. `limite` por defecto 9, máximo 24.
-- Corregir una consumición es quitar una unidad **pendiente**
-  (`PATCH` cantidad o `DELETE` de la línea); lo enviado a cocina sigue las
-  reglas de siempre. Cobrar exacto/tarjeta y partir al cobrar son
-  `POST /pedidos/:id/cobrar` (con `lineas` para partir).
+- **Auto-envío a cocina**: al añadir desde Barra, las líneas cuyo producto
+  va a una estación de cocina (`impresoras.es_cocina = 1`, la estación del
+  producto o la de su familia; la llamada «Cocina» se marca sola al migrar
+  y el resto se marca en Gestión → Impresoras) se envían en el toque:
+  comanda impresa en esa estación y tarjeta del grupo en el KDS. Las
+  bebidas (estación Barra) y lo sin estación quedan pendientes, y una
+  ración pendiente de antes no se arrastra: solo sale lo tocado. El
+  catálogo y los favoritos traen `a_cocina` por producto para pintarlo.
+- Corregir una consumición es quitar **una unidad** con
+  `POST /barra/grupos/:id/quitar`: pendiente se borra o baja la cantidad;
+  si ya salió a cocina y aún no está lista, se anula esa unidad (auditoría,
+  aviso de anulación en la tarjeta KDS del grupo y comanda de anulación
+  impresa), y lo puede hacer el camarero. Listo o servido ya no se toca
+  desde Barra: encargado desde la cuenta completa, como siempre. Cobrar
+  exacto/tarjeta y partir al cobrar son `POST /pedidos/:id/cobrar` (con
+  `lineas` para partir).
 
 ## Pedidos (cuentas)
 

@@ -159,8 +159,8 @@ export default function Cocina() {
         <h1>🍳 Cocina</h1>
         <span className="kds-contador">
           {terminadas
-            ? `${contadores.terminadas} ${contadores.terminadas === 1 ? 'mesa terminada' : 'mesas terminadas'}`
-            : `${contadores.en_cocina} ${contadores.en_cocina === 1 ? 'mesa' : 'mesas'} en cocina`}
+            ? `${contadores.terminadas} ${contadores.terminadas === 1 ? 'terminada' : 'terminadas'}`
+            : `${contadores.en_cocina} en cocina`}
         </span>
         <div className="pestanas kds-vistas" role="tablist" aria-label="Vista de cocina">
           <button

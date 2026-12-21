@@ -4,8 +4,9 @@
 // (mismo número, mismo color, también al reutilizarse) y el apodo opcional
 // se guarda en pedidos.nombre como «Barra 7 · Los de la gorra», para que
 // ticket, comanda, KDS e informes enseñen el grupo sin tocar esos módulos.
-const { texto } = require('../util');
+const { err, entero, texto, ahora } = require('../util');
 const { precioProductoZona, zonaBarra } = require('./preciosZona');
+const { textoAnulacion } = require('./impresion');
 
 // Paleta de tarjetas: colores bien distintos en pantalla oscura. El grupo
 // N lleva COLORES[(N-1) % 12]; con más de 12 grupos se repiten, pero el
@@ -118,6 +119,135 @@ class ServicioBarra {
     return { ...pedido, numero: pedido.barra_numero, apodo: apodoDeNombre(pedido.barra_numero, pedido.nombre), color: colorBarra(pedido.barra_numero) };
   }
 
+  // ¿La estación efectiva del producto (la suya o la de su familia) es de
+  // cocina? Las bebidas van a la estación Barra y no salen solas.
+  productoACocina(productoId) {
+    const r = this.db.get(
+      `SELECT COALESCE(i.es_cocina, 0) AS es_cocina FROM productos p
+       LEFT JOIN familias f ON f.id = p.familia_id
+       LEFT JOIN impresoras i ON i.id = COALESCE(p.impresora_id, f.impresora_id)
+       WHERE p.id = ? AND i.activa = 1 AND i.es_tickets = 0`, productoId);
+    return r?.es_cocina ? 1 : 0;
+  }
+
+  grupoAbierto(id) {
+    const p = this.pedidos.abierto(id);
+    if (p.barra_numero == null)
+      throw err.conflicto('Esa cuenta no es un grupo de barra');
+    return p;
+  }
+
+  // Añadir consumiciones desde la pantalla Barra: un toque y dentro, y si
+  // lo tocado va a una estación de cocina (croquetas, calamares…) sale
+  // solo a cocina en ese momento —comanda impresa y tarjeta KDS del
+  // grupo— sin esperar a cobrar ni a pasar a mesa. Las bebidas y lo que
+  // no tenga estación de cocina quedan pendientes en la cuenta, como
+  // hasta ahora. Solo salen las líneas de este toque: una ración que
+  // esperara pendiente de antes (cuenta completa) no se arrastra.
+  async agregarLineas(id, lineas, ctx) {
+    this.grupoAbierto(id);
+    const antes = new Set(this.db.all(
+      'SELECT id FROM lineas_pedido WHERE pedido_id = ?', id).map((l) => l.id));
+    const pedido = this.pedidos.agregarLineas(id, lineas, ctx);
+    const aCocina = pedido.lineas.filter((l) =>
+      !antes.has(l.id) && l.estado === 'pendiente' && !l.menu_es_base && l.estacion_cocina);
+    if (!aCocina.length)
+      return { ...pedido, auto_envio_cocina: { enviadas: 0, linea_ids: [], comandas: [] } };
+    const envio = await this.pedidos.enviarCocina(id, ctx, { linea_ids: aCocina.map((l) => l.id) });
+    return {
+      ...envio.pedido,
+      auto_envio_cocina: {
+        enviadas: envio.enviadas,
+        linea_ids: aCocina.map((l) => l.id),
+        comandas: envio.comandas,
+      },
+    };
+  }
+
+  // Corregir una consumición desde Barra, quitando UNA unidad:
+  //  - pendiente: se borra o baja la cantidad, como siempre.
+  //  - ya salió sola a cocina y aún no está lista: se anula esa unidad
+  //    (queda constancia y auditoría), el KDS enseña la anulación en la
+  //    tarjeta del grupo y cocina recibe la comanda de anulación. Lo
+  //    puede hacer el camarero mientras no esté listo, igual que cambiar
+  //    un plato; si ya está listo o servido, encargado desde la cuenta
+  //    completa, como hasta ahora.
+  async quitarUna(id, lineaIdCrudo, ctx) {
+    this.grupoAbierto(id);
+    const lineaId = entero(lineaIdCrudo, 'linea_id');
+    const resultado = this.db.tx(() => {
+      const l = this.db.get(
+        `SELECT l.*, COALESCE(i.es_cocina, 0) AS estacion_cocina, i.nombre AS impresora_nombre
+         FROM lineas_pedido l LEFT JOIN impresoras i ON i.id = l.impresora_id
+         WHERE l.id = ? AND l.pedido_id = ?`, lineaId, id);
+      if (!l) throw err.noEncontrado('Línea no encontrada en este grupo');
+      if (l.menu_instancia || l.menu_es_base)
+        throw err.conflicto('Un menú se corrige desde la cuenta completa');
+      if (l.estado === 'anulado') throw err.conflicto('Esa consumición ya está anulada');
+      if (l.estado === 'pendiente') {
+        if (l.cantidad > 1)
+          this.db.run('UPDATE lineas_pedido SET cantidad = cantidad - 1 WHERE id = ?', l.id);
+        else this.db.run('DELETE FROM lineas_pedido WHERE id = ?', l.id);
+        this.pedidos.recalcular(id);
+        this.pedidos.comprobarPagado(id);
+        return { anulada: null };
+      }
+      // Enviada: solo se corrige desde aquí lo que salió a cocina.
+      if (!l.estacion_cocina)
+        throw err.conflicto('Eso ya se envió a su estación: corrígelo desde la cuenta completa');
+      if (l.estado_cocina === 'listo' || l.estado_cocina === 'servido')
+        throw err.conflicto(
+          `«${l.nombre}» ya está ${l.estado_cocina === 'listo' ? 'listo' : 'servido'} en cocina: solo un encargado puede anularlo desde la cuenta completa`);
+      const motivo = 'Corrección en barra';
+      let anuladaId = l.id;
+      if (l.cantidad > 1) {
+        // Se parte la línea: una unidad anulada y el resto sigue en cocina.
+        this.db.run('UPDATE lineas_pedido SET cantidad = cantidad - 1 WHERE id = ?', l.id);
+        anuladaId = this.db.run(
+          `INSERT INTO lineas_pedido (pedido_id, producto_id, nombre, cantidad, precio_unitario,
+             impuesto_pct, modificadores_json, notas, impresora_id, tiempo, estado, estado_cocina,
+             anulado_motivo, anulado_en, usuario_id, dispositivo_id, precio_manual, creado_en, enviado_en, marchado_en)
+           VALUES (?,?,?,1,?,?,?,?,?,?,'anulado',?,?,?,?,?,?,?,?,?)`,
+          id, l.producto_id, l.nombre, l.precio_unitario, l.impuesto_pct,
+          l.modificadores_json, l.notas, l.impresora_id, l.tiempo, l.estado_cocina,
+          motivo, ahora(), ctx.usuario.id, ctx.dispositivo_id, l.precio_manual,
+          l.creado_en, l.enviado_en, l.marchado_en).id;
+      } else {
+        this.db.run(
+          "UPDATE lineas_pedido SET estado = 'anulado', anulado_motivo = ?, anulado_en = ? WHERE id = ?",
+          motivo, ahora(), l.id);
+      }
+      this.pedidos.auditar(ctx, 'anular_linea', 'linea', anuladaId, {
+        nombre: l.nombre, cantidad: 1, motivo, desde: 'barra', estado_cocina: l.estado_cocina,
+      });
+      this.pedidos.recalcular(id);
+      this.pedidos.comprobarPagado(id);
+      return {
+        anulada: {
+          ...l, id: anuladaId, cantidad: 1,
+          modificadores: l.modificadores_json ? JSON.parse(l.modificadores_json) : [],
+          usuario_nombre: ctx.usuario.nombre,
+        },
+      };
+    });
+    this.pedidos.notificar(id);
+    const pedido = this.pedidos.obtener(id);
+    let comanda = null;
+    if (resultado.anulada) {
+      this.eventos.emitir('cocina', { pedido_id: id, linea_id: resultado.anulada.id, anulada: true });
+      const impresora = this.db.get('SELECT * FROM impresoras WHERE id = ?', resultado.anulada.impresora_id);
+      if (impresora) {
+        const txt = textoAnulacion(pedido, resultado.anulada, impresora, impresora.ancho_caracteres);
+        const res = await this.pedidos.imprimirEnCola({
+          impresora, texto: txt, tipo: 'comanda', pedido_id: id, ctx,
+          descripcion: this.pedidos.descripcionPedido(pedido, 'anulación en barra'),
+        });
+        comanda = { impresora: impresora.nombre, impresora_id: impresora.id, texto: txt, ...res };
+      }
+    }
+    return { ...pedido, correccion: { anulada: !!resultado.anulada, comanda } };
+  }
+
   favoritos(limiteCrudo) {
     const limite = Math.min(24, Math.max(1, Number(limiteCrudo) || 9));
     const zona = zonaBarra(this.db);
@@ -134,6 +264,8 @@ class ServicioBarra {
       nombre: p.nombre,
       nombre_corto: p.nombre_corto,
       familia_id: p.familia_id,
+      // Al tocarlo en Barra sale solo a cocina (estación de cocina).
+      a_cocina: this.productoACocina(p.id),
       precio: precioProductoZona(this.db, p, zonaId),
       precio_normal: p.precio,
       origen,

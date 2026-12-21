@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { get, post, patch, del } from '../api';
+import { get, post, patch } from '../api';
 import { useApp } from '../App';
 import { Modal, useUI } from '../componentes/ui';
 import { euros, cantidad, useDatos, useReloj, minutosDesde, duracion, aCentimos, precioEnZona } from '../util';
@@ -32,6 +32,7 @@ function agruparConsumos(lineas) {
     const clave = l.menu_es_base
       ? `base-${l.id}`
       : [l.producto_id || l.nombre, l.nombre, l.precio_unitario, l.estado,
+         l.estado === 'enviado' ? l.estado_cocina : '',
          JSON.stringify(l.modificadores || []), l.notas || '', l.menu_instancia || ''].join('|');
     const g = grupos.get(clave) || { clave, lineas: [], cantidad: 0, importe: 0 };
     g.lineas.push(l);
@@ -97,21 +98,26 @@ export default function Barra() {
     setModo('favoritos');
   };
 
-  // Un toque y dentro: si ya hay una línea pendiente igual, se suma una
-  // unidad a esa línea en vez de crear otra.
+  // Un toque y dentro: si ya hay una línea pendiente igual de una bebida,
+  // se suma una unidad a esa línea en vez de crear otra. Lo de cocina no
+  // se fusiona nunca: cada toque es una línea que sale sola a cocina.
   const anadir = async (producto, mods = [], notas, precio) => {
     if (!cuenta) return;
     const precioFinal = precio ?? precioEnZona(producto, zonaBarra);
-    const igual = !mods.length && !notas && !producto.precio_libre &&
+    const igual = !producto.a_cocina && !mods.length && !notas && !producto.precio_libre &&
       cuenta.lineas.find((l) => l.estado === 'pendiente' && !l.menu_instancia &&
         l.producto_id === producto.id && !l.modificadores.length && !l.notas &&
         !l.precio_manual && l.precio_unitario === precioFinal);
     const r = await ejecutar(() => igual
       ? patch(`/pedidos/${cuenta.id}/lineas/${igual.id}`, { cantidad: igual.cantidad + 1 })
-      : post(`/pedidos/${cuenta.id}/lineas`, {
+      : post(`/barra/grupos/${cuenta.id}/lineas`, {
           lineas: [{ producto_id: producto.id, cantidad: 1, modificadores: mods.map((m) => m.id), notas, precio }],
         }));
-    if (r) { setDetalle(r); recargarBarra(); recargarFavoritos(); }
+    if (r) {
+      setDetalle(r); recargarBarra(); recargarFavoritos();
+      if (r.auto_envio_cocina?.enviadas)
+        ui.aviso(`${producto.nombre_corto || producto.nombre} → cocina`, 'ok', 1800);
+    }
   };
 
   const pulsarFavorito = (f) => {
@@ -134,15 +140,23 @@ export default function Barra() {
     else anadir(p, [], null, precio);
   };
 
-  // Corregir una consumición: quitar una unidad pendiente. Lo ya enviado
-  // a cocina no se quita desde aquí (cuenta completa, encargado).
+  // Corregir una consumición: quitar una unidad. Pendiente se borra; si ya
+  // salió sola a cocina y aún no está lista, se anula esa unidad y cocina
+  // recibe el aviso (KDS + comanda de anulación). Listo/servido ya no se
+  // toca desde aquí: encargado en la cuenta completa.
   const quitarUna = async (grupo) => {
-    const linea = grupo.lineas.find((l) => l.estado === 'pendiente' && !l.menu_instancia);
+    const linea = grupo.lineas.find((l) => !l.menu_instancia && (l.estado === 'pendiente' ||
+      (l.estado === 'enviado' && l.estacion_cocina &&
+        ['pendiente', 'en_preparacion'].includes(l.estado_cocina))));
     if (!linea || !cuenta) return;
-    const r = await ejecutar(() => linea.cantidad > 1
-      ? patch(`/pedidos/${cuenta.id}/lineas/${linea.id}`, { cantidad: linea.cantidad - 1 })
-      : del(`/pedidos/${cuenta.id}/lineas/${linea.id}`));
-    if (r) { setDetalle(r); recargarBarra(); recargarFavoritos(); }
+    if (linea.estado === 'enviado' && !(await ui.confirmar(
+      `«${linea.nombre}» ya salió a cocina. ¿Anular una unidad? Cocina recibirá la anulación.`,
+      { titulo: 'Corregir consumición', si: 'Anular una', peligro: true }))) return;
+    const r = await ejecutar(() => post(`/barra/grupos/${cuenta.id}/quitar`, { linea_id: linea.id }));
+    if (r) {
+      setDetalle(r); recargarBarra(); recargarFavoritos();
+      if (r.correccion?.anulada) ui.aviso(`${linea.nombre}: anulación enviada a cocina`, 'ok', 2200);
+    }
   };
 
   const apodo = async () => {
@@ -307,7 +321,9 @@ export default function Barra() {
             )}
             {consumos.map((g) => {
               const l = g.lineas[0];
-              const puedeQuitar = l.estado === 'pendiente' && !l.menu_instancia;
+              const puedeQuitar = !l.menu_instancia && (l.estado === 'pendiente' ||
+                (l.estado === 'enviado' && l.estacion_cocina &&
+                  ['pendiente', 'en_preparacion'].includes(l.estado_cocina)));
               return (
                 <div key={g.clave} className="barra-consumo">
                   <span className="barra-consumo-cant">{cantidad(g.cantidad)}×</span>
@@ -316,7 +332,11 @@ export default function Barra() {
                     {l.modificadores?.map((m) => <small key={m.id}>+ {m.nombre}</small>)}
                     {l.menu_instancia && !l.menu_es_base && <small>{l.menu_nombre}</small>}
                     {l.notas && <small className="linea-nota">✎ {l.notas}</small>}
-                    {l.estado === 'enviado' && <small>en cocina ✓</small>}
+                    {l.estado === 'enviado' && <small>
+                      {l.estacion_cocina
+                        ? `en cocina ✓${l.estado_cocina === 'listo' ? ' · listo' : l.estado_cocina === 'servido' ? ' · servido' : ''}`
+                        : 'enviado ✓'}
+                    </small>}
                   </span>
                   <span className="barra-consumo-importe">{euros(g.importe)}</span>
                   {puedeQuitar
@@ -352,7 +372,8 @@ export default function Barra() {
               {(favoritos || []).map((f) => (
                 <button key={f.producto_id} className="barra-favorito" onClick={() => pulsarFavorito(f)}>
                   <span className="barra-favorito-nombre">{f.nombre_corto || f.nombre}</span>
-                  <span className="barra-favorito-precio">{euros(f.precio)}</span>
+                  <span className="barra-favorito-precio">{euros(f.precio)}
+                    {f.a_cocina ? <small className="barra-a-cocina"> → cocina</small> : null}</span>
                 </button>
               ))}
               {favoritos && favoritos.length === 0 && <div className="texto-suave">No hay productos en carta.</div>}
@@ -374,6 +395,7 @@ export default function Barra() {
                   <span className="barra-favorito-nombre">{p.nombre_corto || p.nombre}</span>
                   <span className="barra-favorito-precio">
                     {p.disponible ? (p.precio_libre ? 'Precio libre' : euros(precioEnZona(p, zonaBarra))) : 'Agotado'}
+                    {p.disponible && p.a_cocina ? <small className="barra-a-cocina"> → cocina</small> : null}
                   </span>
                 </button>
               ))}

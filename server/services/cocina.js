@@ -110,7 +110,7 @@ class ServicioCocina {
     if (impresoraId) params.push(impresoraId);
     if (impresoraId) params.push(impresoraId);
     const filas = this.db.all(
-      `SELECT l.*, p.mesa_id, p.nombre AS pedido_nombre, p.estado AS pedido_estado,
+      `SELECT l.*, p.mesa_id, p.barra_numero, p.nombre AS pedido_nombre, p.estado AS pedido_estado,
               p.comensales, p.cerrado_en AS pedido_cerrado_en, p.anulado_motivo AS pedido_anulado_motivo,
               m.nombre AS mesa_nombre, u.nombre AS usuario_nombre,
               lu.nombre AS linea_usuario_nombre, i.nombre AS impresora_nombre
@@ -149,6 +149,7 @@ class ServicioCocina {
           pedido_id: f.pedido_id,
           mesa_id: f.mesa_id,
           mesa_nombre: f.mesa_nombre,
+          barra_numero: f.barra_numero ?? null,
           nombre: f.pedido_nombre,
           comensales: f.comensales,
           usuario_nombre: f.usuario_nombre,

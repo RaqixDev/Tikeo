@@ -123,7 +123,7 @@ const TABLAS = {
   impresoras: {
     campos: {
       nombre: T.texto, tipo: T.enumerado('red', 'windows', 'ninguna'), direccion: T.textoOpc, ancho_caracteres: T.entero,
-      es_tickets: T.bool, activa: T.bool,
+      es_tickets: T.bool, es_cocina: T.bool, activa: T.bool,
     },
     activo: 'activa', orden: 'nombre', rol: 'admin', evento: 'config',
   },

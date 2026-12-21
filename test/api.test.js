@@ -372,7 +372,7 @@ test('migración v3 sobre una base v2', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       assert.equal(db.get('SELECT tiempo_defecto FROM familias WHERE id = 1').tiempo_defecto, 1);
       const linea = db.get('SELECT tiempo, marchado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 1);
@@ -851,7 +851,7 @@ test('migración v4 sobre una base v3', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       const linea = db.get('SELECT tiempo, estado_cocina, preparando_en, listo_en, servido_en, anulado_en FROM lineas_pedido WHERE id = 1');
       assert.equal(linea.tiempo, 2);
       assert.equal(linea.estado_cocina, 'pendiente');
@@ -1085,7 +1085,7 @@ test('migración v5 sobre una base v4', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       const columnas = db.all('PRAGMA table_info(trabajos_impresion)').map((c) => c.name);
       for (const col of ['impresora_id', 'impresora_nombre', 'tipo_impresora', 'direccion', 'ancho_caracteres',
         'tipo', 'pedido_id', 'texto', 'estado', 'intentos', 'ultimo_error', 'creado_en',
@@ -1143,7 +1143,7 @@ test('copias: listar con resumen, permisos y copia manual auditada', async () =>
     assert.equal(creada.estado, 200);
     assert.match(creada.datos.nombre, /^tikeo-.*\.db$/);
     assert.equal(creada.datos.resumen.negocio, 'Mi Restaurante');
-    assert.equal(creada.datos.resumen.version_esquema, 9);
+    assert.equal(creada.datos.resumen.version_esquema, 10);
     assert.ok(creada.datos.resumen.productos > 20);
     assert.ok(creada.datos.resumen.mesas > 0);
 
@@ -1299,8 +1299,8 @@ test('estado del sistema, logs sin secretos y diagnóstico', async () => {
     assert.equal(estado.estado, 200);
     assert.equal(estado.datos.version_api, 1);
     assert.ok(estado.datos.version_app);
-    assert.equal(estado.datos.version_esquema, 9);
-    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.equal(estado.datos.version_esquema, 10);
+    assert.deepEqual(estado.datos.migraciones.map((m) => m.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     assert.ok(estado.datos.tamano_db_bytes > 0);
     assert.ok(estado.datos.ultimo_backup.nombre.endsWith('.db'));
     assert.ok(estado.datos.ultimo_backup.antiguedad_horas < 1);
@@ -2086,7 +2086,7 @@ test('migración v6 sobre una base v5', async () => {
 
     const db = abrirBaseDatos(fichero);
     try {
-      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      assert.deepEqual(db.all('SELECT version FROM migraciones ORDER BY version').map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       const tablas = db.all("SELECT name FROM sqlite_master WHERE type = 'table'").map((t) => t.name);
       for (const tabla of ['menus', 'menu_grupos', 'menu_grupo_productos'])
         assert.ok(tablas.includes(tabla), `falta la tabla ${tabla}`);
@@ -3220,4 +3220,189 @@ test('migración v9 barra sobre base existente con la v8 quemada', async () => {
       }
     } finally { fs2.rmSync(dir, { recursive: true, force: true }); }
   }
+});
+
+test('barra: las raciones salen solas a cocina al tocarlas y las bebidas no', async () => {
+  const { srv: srvC, api: apiC, admin, camarero } = await servidorPropio();
+  try {
+    const cat = (await apiC('GET', '/catalogo', null, admin)).datos;
+    const prod = (n) => cat.productos.find((p) => p.nombre === n);
+    const cana = prod('Cerveza caña'), croquetas = prod('Croquetas caseras'), calamares = prod('Calamares');
+    assert.equal(cana.a_cocina, 0, 'la caña va a la estación Barra');
+    assert.equal(croquetas.a_cocina, 1, 'las croquetas van a la estación Cocina');
+    const fav = (await apiC('GET', '/barra/favoritos?limite=24', null, camarero)).datos;
+    assert.equal(fav.find((f) => f.nombre === 'Croquetas caseras').a_cocina, 1);
+    assert.equal(fav.find((f) => f.nombre === 'Cerveza caña').a_cocina, 0);
+
+    const g = (await apiC('POST', '/barra/grupos', { apodo: 'Los de la gorra' }, camarero)).datos;
+
+    // Bebida: queda pendiente en la cuenta, sin comanda ni KDS.
+    let r = await apiC('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: cana.id }] }, camarero);
+    assert.equal(r.estado, 200);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 0);
+    assert.equal(r.datos.lineas.find((l) => l.producto_id === cana.id).estado, 'pendiente');
+    let kds = (await apiC('GET', '/cocina', null, camarero)).datos;
+    assert.ok(!kds.comandas.some((t) => t.pedido_id === g.id), 'sin raciones no hay tarjeta en cocina');
+
+    // Ración: sale sola a cocina en el toque, con comanda del grupo.
+    r = await apiC('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: croquetas.id }] }, camarero);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 1);
+    assert.equal(r.datos.auto_envio_cocina.comandas.length, 1);
+    assert.equal(r.datos.auto_envio_cocina.comandas[0].impresora, 'Cocina');
+    assert.match(r.datos.auto_envio_cocina.comandas[0].texto, /BARRA 1 · LOS DE LA GORRA/);
+    assert.match(r.datos.auto_envio_cocina.comandas[0].texto, /Croquetas caseras/);
+    const lineaCroq = r.datos.lineas.find((l) => l.producto_id === croquetas.id);
+    assert.equal(lineaCroq.estado, 'enviado');
+    assert.ok(lineaCroq.enviado_en);
+    assert.equal(lineaCroq.estacion_cocina, 1);
+    assert.equal(r.datos.lineas.find((l) => l.producto_id === cana.id).estado, 'pendiente',
+      'la bebida no se arrastra con la ración');
+
+    // KDS: una tarjeta del grupo, solo con la ración.
+    kds = (await apiC('GET', '/cocina', null, camarero)).datos;
+    const tarjeta = kds.comandas.find((t) => t.pedido_id === g.id);
+    assert.ok(tarjeta, 'tarjeta del grupo en cocina');
+    assert.equal(tarjeta.barra_numero, 1);
+    assert.equal(tarjeta.nombre, 'Barra 1 · Los de la gorra');
+    assert.deepEqual(tarjeta.lineas.map((l) => l.nombre), ['Croquetas caseras']);
+    assert.equal(tarjeta.pendientes_envio, 1, 'la caña cuenta como pendiente, no como plato');
+
+    // Segundo toque: otra línea enviada; el KDS las agrupa «2×».
+    r = await apiC('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: croquetas.id }] }, camarero);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 1);
+    kds = (await apiC('GET', '/cocina', null, camarero)).datos;
+    const gruposKds = kds.comandas.find((t) => t.pedido_id === g.id).secciones[0].grupos;
+    assert.equal(gruposKds.length, 1);
+    assert.equal(gruposKds[0].cantidad, 2);
+
+    // Una ración pendiente de antes (cuenta completa) no se arrastra al
+    // tocar otra cosa; solo sale la del toque.
+    await apiC('POST', `/pedidos/${g.id}/lineas`, { lineas: [{ producto_id: calamares.id }] }, camarero);
+    r = await apiC('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: cana.id }] }, camarero);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 0);
+    assert.equal(r.datos.lineas.find((l) => l.producto_id === calamares.id).estado, 'pendiente');
+    r = await apiC('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: calamares.id }] }, camarero);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 1);
+    const calas = r.datos.lineas.filter((l) => l.producto_id === calamares.id);
+    assert.deepEqual(calas.map((l) => l.estado).sort(), ['enviado', 'pendiente'],
+      'sale solo la ración tocada, la pendiente sigue esperando');
+
+    // La ruta de barra no vale para una mesa.
+    const mesa = (await apiC('GET', '/sala', null, admin)).datos.zonas[0].mesas[0];
+    const pm = (await apiC('POST', '/pedidos', { mesa_id: mesa.id }, camarero)).datos;
+    r = await apiC('POST', `/barra/grupos/${pm.id}/lineas`,
+      { lineas: [{ producto_id: croquetas.id }] }, camarero);
+    assert.equal(r.estado, 409);
+  } finally {
+    await srvC.cerrar();
+  }
+});
+
+test('barra: corregir una ración ya en cocina anula una unidad y avisa a cocina', async () => {
+  const { srv: srvQ, api: apiQ, admin, camarero } = await servidorPropio();
+  try {
+    const cat = (await apiQ('GET', '/catalogo', null, admin)).datos;
+    const prod = (n) => cat.productos.find((p) => p.nombre === n);
+    const cana = prod('Cerveza caña'), croquetas = prod('Croquetas caseras');
+    const g = (await apiQ('POST', '/barra/grupos', {}, camarero)).datos;
+    await apiQ('POST', `/barra/grupos/${g.id}/lineas`, { lineas: [{ producto_id: cana.id, cantidad: 2 }] }, camarero);
+    let r = await apiQ('POST', `/barra/grupos/${g.id}/lineas`,
+      { lineas: [{ producto_id: croquetas.id }, { producto_id: croquetas.id }] }, camarero);
+    assert.equal(r.datos.auto_envio_cocina.enviadas, 2, 'dos raciones en un toque salen juntas');
+    const totalAntes = r.datos.total;
+    const croq = r.datos.lineas.filter((l) => l.producto_id === croquetas.id);
+
+    // Camarero corrige una ya enviada (aún no lista): anulada con aviso.
+    r = await apiQ('POST', `/barra/grupos/${g.id}/quitar`, { linea_id: croq[0].id }, camarero);
+    assert.equal(r.estado, 200);
+    assert.equal(r.datos.correccion.anulada, true);
+    assert.match(r.datos.correccion.comanda.texto, /ANULACIÓN/);
+    assert.match(r.datos.correccion.comanda.texto, /NO PREPARAR: 1 x Croquetas caseras/);
+    assert.equal(r.datos.total, totalAntes - croquetas.precio);
+    assert.equal(r.datos.lineas.find((l) => l.id === croq[0].id).estado, 'anulado');
+    assert.equal(r.datos.lineas.find((l) => l.id === croq[1].id).estado, 'enviado');
+    const aud = srvQ.db.get(
+      "SELECT detalle FROM auditoria WHERE accion = 'anular_linea' AND entidad_id = ?", croq[0].id);
+    assert.match(aud.detalle, /Corrección en barra/);
+    // KDS: la anulada se ve como aviso y queda una activa.
+    let kds = (await apiQ('GET', '/cocina', null, camarero)).datos;
+    let tarjeta = kds.comandas.find((t) => t.pedido_id === g.id);
+    assert.equal(tarjeta.lineas.filter((l) => l.anulada).length, 1);
+    assert.equal(tarjeta.progreso.total, 1);
+
+    // Bebida pendiente: quitar baja la cantidad, sin anulación.
+    const lineaCana = r.datos.lineas.find((l) => l.producto_id === cana.id);
+    r = await apiQ('POST', `/barra/grupos/${g.id}/quitar`, { linea_id: lineaCana.id }, camarero);
+    assert.equal(r.datos.correccion.anulada, false);
+    assert.equal(r.datos.lineas.find((l) => l.id === lineaCana.id).cantidad, 1);
+
+    // Ya lista en cocina: desde Barra no se toca (encargado, cuenta completa).
+    await apiQ('POST', `/cocina/lineas/${croq[1].id}/estado`, { estado_cocina: 'en_preparacion' }, camarero);
+    await apiQ('POST', `/cocina/lineas/${croq[1].id}/estado`, { estado_cocina: 'listo' }, camarero);
+    r = await apiQ('POST', `/barra/grupos/${g.id}/quitar`, { linea_id: croq[1].id }, camarero);
+    assert.equal(r.estado, 409);
+    assert.match(r.datos.error, /ya está listo en cocina/);
+    const sigue = (await apiQ('GET', `/pedidos/${g.id}`, null, admin)).datos;
+    assert.equal(sigue.lineas.find((l) => l.id === croq[1].id).estado, 'enviado', 'no se anuló nada');
+
+    // Línea de otro grupo o inexistente: 404.
+    const g2 = (await apiQ('POST', '/barra/grupos', {}, camarero)).datos;
+    r = await apiQ('POST', `/barra/grupos/${g2.id}/quitar`, { linea_id: croq[1].id }, camarero);
+    assert.equal(r.estado, 404);
+
+    // Línea enviada de cantidad 2: corregir parte la línea, una anulada
+    // y la otra sigue en cocina.
+    r = await apiQ('POST', `/barra/grupos/${g2.id}/lineas`,
+      { lineas: [{ producto_id: croquetas.id, cantidad: 2 }] }, camarero);
+    const lineaDoble = r.datos.lineas.find((l) => l.producto_id === croquetas.id);
+    assert.equal(lineaDoble.cantidad, 2);
+    r = await apiQ('POST', `/barra/grupos/${g2.id}/quitar`, { linea_id: lineaDoble.id }, camarero);
+    assert.equal(r.datos.correccion.anulada, true);
+    const partes = r.datos.lineas.filter((l) => l.producto_id === croquetas.id);
+    assert.deepEqual(partes.map((l) => [l.estado, l.cantidad]).sort(),
+      [['anulado', 1], ['enviado', 1]]);
+    assert.equal(r.datos.total, croquetas.precio);
+  } finally {
+    await srvQ.cerrar();
+  }
+});
+
+test('migración v10 estaciones de cocina sobre base existente', async () => {
+  const fs3 = require('node:fs'); const os3 = require('node:os'); const path3 = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRACIONES } = require('../server/db/schema');
+  const { abrirBaseDatos } = require('../server/db');
+  const dir = fs3.mkdtempSync(path3.join(os3.tmpdir(), 'tikeo-v10-'));
+  const fichero = path3.join(dir, 'tikeo.db');
+  try {
+    // Base existente hasta la v9, con estaciones ya configuradas a mano:
+    // «Cocina» y «Cocina fría» deben quedar marcadas; «Barra» y la de
+    // tickets, no. Los datos no se tocan.
+    const vieja = new DatabaseSync(fichero);
+    vieja.exec('CREATE TABLE migraciones (version INTEGER PRIMARY KEY, nombre TEXT, aplicada_en TEXT)');
+    for (const m of MIGRACIONES.filter((x) => x.version <= 9)) {
+      vieja.exec(m.sql);
+      vieja.prepare('INSERT INTO migraciones (version, nombre) VALUES (?, ?)').run(m.version, m.nombre);
+    }
+    vieja.exec("INSERT INTO usuarios (id, nombre, pin_hash, rol) VALUES (1, 'Admin', 'x:y', 'admin')");
+    vieja.exec(`INSERT INTO impresoras (id, nombre, tipo, es_tickets) VALUES
+      (1, 'Cocina', 'red', 0), (2, 'Barra', 'red', 0),
+      (3, 'Tickets', 'red', 1), (4, 'Cocina fría', 'ninguna', 0), (5, 'Plancha', 'ninguna', 0)`);
+    vieja.close();
+    for (let i = 0; i < 2; i++) {
+      const db = abrirBaseDatos(fichero);
+      const marcas = Object.fromEntries(
+        db.all('SELECT nombre, es_cocina FROM impresoras').map((x) => [x.nombre, x.es_cocina]));
+      assert.deepEqual(marcas, { Cocina: 1, Barra: 0, Tickets: 0, 'Cocina fría': 1, Plancha: 0 },
+        `v10 aplicada sin tocar datos (arranque ${i + 1})`);
+      assert.equal(db.get('SELECT nombre FROM migraciones WHERE version = 10').nombre,
+        'estaciones de cocina');
+      db.close();
+    }
+  } finally { fs3.rmSync(dir, { recursive: true, force: true }); }
 });

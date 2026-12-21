@@ -60,8 +60,12 @@ class ServicioPedidos {
     }
     p.lineas = this.db
       .all(
-        `SELECT l.*, u.nombre AS usuario_nombre FROM lineas_pedido l
-         LEFT JOIN usuarios u ON u.id = l.usuario_id WHERE l.pedido_id = ? ORDER BY l.tiempo, l.id`,
+        `SELECT l.*, u.nombre AS usuario_nombre, i.nombre AS impresora_nombre,
+                COALESCE(i.es_cocina, 0) AS estacion_cocina
+         FROM lineas_pedido l
+         LEFT JOIN usuarios u ON u.id = l.usuario_id
+         LEFT JOIN impresoras i ON i.id = l.impresora_id
+         WHERE l.pedido_id = ? ORDER BY l.tiempo, l.id`,
         id
       )
       .map((l) => ({ ...l, modificadores: l.modificadores_json ? JSON.parse(l.modificadores_json) : [] }));
@@ -801,15 +805,23 @@ class ServicioPedidos {
   async enviarCocina(id, ctx, opciones = {}) {
     const tiempos = this.tiemposAEnviar(opciones);
     const marcha = !!opciones.marcha;
+    // Auto-envío desde Barra: solo las líneas recién tocadas, sin arrastrar
+    // bebidas pendientes ni raciones que esperaban en la cuenta.
+    const soloIds = Array.isArray(opciones.linea_ids) && opciones.linea_ids.length
+      ? [...new Set(opciones.linea_ids.map((x) => entero(x, 'linea_ids')))] : null;
     const { pedido, grupos, enviadasIds } = this.db.tx(() => {
       this.abierto(id);
       // La línea base de un menú nunca va a cocina (nace enviada/servida);
       // se excluye expresamente para que no cuente como enviada ni pendiente.
-      const pend = tiempos
+      const pend = soloIds
         ? this.db.all(
             `SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente' AND menu_es_base = 0
-             AND tiempo IN (${tiempos.map(() => '?').join(',')})`, id, ...tiempos)
-        : this.db.all("SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente' AND menu_es_base = 0", id);
+             AND id IN (${soloIds.map(() => '?').join(',')})`, id, ...soloIds)
+        : tiempos
+          ? this.db.all(
+              `SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente' AND menu_es_base = 0
+               AND tiempo IN (${tiempos.map(() => '?').join(',')})`, id, ...tiempos)
+          : this.db.all("SELECT id FROM lineas_pedido WHERE pedido_id = ? AND estado = 'pendiente' AND menu_es_base = 0", id);
       if (!pend.length) return { pedido: null, grupos: [], enviadasIds: [] };
       const ids = pend.map((x) => x.id);
       const marca = ahora();

@@ -222,14 +222,21 @@ async function crearServidor({
         : db.all(`SELECT * FROM ${tabla} WHERE ${activo} = 1 ORDER BY ${orden}`);
     const productos = sel('productos', 'activo', 'orden, nombre');
     const rel = db.all('SELECT producto_id, grupo_id FROM producto_grupos_modificadores');
+    const familiasCat = sel('familias', 'activa', 'orden, nombre');
+    const estacionesCocina = new Set(db.all(
+      'SELECT id FROM impresoras WHERE activa = 1 AND es_tickets = 0 AND es_cocina = 1'
+    ).map((i) => i.id));
+    const impresoraFamilia = new Map(familiasCat.map((f) => [f.id, f.impresora_id]));
     for (const p of productos) {
       p.grupos_modificadores = rel.filter((r) => r.producto_id === p.id).map((r) => r.grupo_id);
       p.precios_zona = preciosZonaDe(db, 'producto_precios_zona', 'producto_id', p.id);
+      // Desde Barra sale solo a cocina al tocarlo (bebidas no).
+      p.a_cocina = estacionesCocina.has(p.impresora_id ?? impresoraFamilia.get(p.familia_id)) ? 1 : 0;
     }
     res.json({
       generado_en: db.get("SELECT datetime('now','localtime') AS t").t,
       incremental: !!desde,
-      familias: sel('familias', 'activa', 'orden, nombre'),
+      familias: familiasCat,
       productos,
       grupos_modificadores: sel('grupos_modificadores', 'activo', 'orden, nombre'),
       modificadores: sel('modificadores', 'activo', 'grupo_id, orden, nombre'),
@@ -274,12 +281,17 @@ async function crearServidor({
   });
 
   // ---------- Barra por grupos ----------
-  // Una cuenta por grupo (pedido sin mesa con barra_numero). Añadir
-  // consumiciones, cobrar, pasar a mesa o partir reutilizan las rutas de
-  // /pedidos tal cual.
+  // Una cuenta por grupo (pedido sin mesa con barra_numero). Cobrar, pasar
+  // a mesa o partir reutilizan las rutas de /pedidos tal cual; añadir y
+  // corregir tienen ruta propia porque lo de cocina sale solo al tocarlo
+  // y su corrección avisa a cocina.
   api.get('/barra', (req, res) => res.json(barra.listar()));
   api.post('/barra/grupos', (req, res) => res.status(201).json(barra.crear(req.body || {}, req.ctx)));
   api.get('/barra/favoritos', (req, res) => res.json(barra.favoritos(req.query.limite)));
+  api.post('/barra/grupos/:id/lineas', async (req, res) =>
+    res.json(await barra.agregarLineas(entero(req.params.id, 'id'), req.body?.lineas, req.ctx)));
+  api.post('/barra/grupos/:id/quitar', async (req, res) =>
+    res.json(await barra.quitarUna(entero(req.params.id, 'id'), req.body?.linea_id, req.ctx)));
 
   // ---------- Pedidos ----------
   const id = (req) => entero(req.params.id, 'id');
