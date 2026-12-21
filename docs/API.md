@@ -117,13 +117,13 @@ GET /api/sala
 ```
 
 `pedido_id = null` → mesa libre. `pos_x`, `pos_y`, `ancho` y `alto` son porcentajes del plano.
-`sin_mesa` trae las ventas sin mesa **excepto los grupos de barra** (tienen su
-pantalla, ver abajo); `barra` resume esos grupos para que su importe cuente en
+`sin_mesa` trae las ventas sin mesa **excepto las cuentas de barra** (tienen su
+pantalla, ver abajo); `barra` resume esas cuentas para que su importe cuente en
 el total abierto de sala.
 
-## Barra por grupos
+## Barra (cuentas)
 
-Una cuenta por grupo: un pedido sin mesa con `barra_numero` («Barra 7»). No
+Una cuenta por cliente o grupo: un pedido sin mesa con `barra_numero` («Barra 7»). No
 hay tabla nueva; cobrar, pasar a mesa y partir reutilizan las rutas de
 `/api/pedidos` tal cual. Añadir y corregir tienen ruta propia: lo de cocina
 sale solo al tocarlo y su corrección avisa a cocina.
@@ -147,18 +147,18 @@ POST /api/barra/grupos/:id/quitar   { linea_id }
                            → pedido completo + correccion: { anulada, comanda }
 ```
 
-- Los grupos van **ordenados por antigüedad**. `color` se deriva del número
+- Las cuentas van **ordenadas por antigüedad**. `color` se deriva del número
   (mismo número, mismo color, también cuando el número se reutiliza tras
-  cobrar o pasar a mesa; un índice único impide dos grupos abiertos con el
+  cobrar o pasar a mesa; un índice único impide dos cuentas abiertas con el
   mismo número). `consumiciones` suma cantidades sin contar la línea base de
   un menú. El cliente pinta los minutos desde `abierto_en` (ámbar ~35, rojo ~50).
 - El **apodo** se guarda en `pedidos.nombre` como «Barra 7 · Los de la gorra»,
   para que ticket, comanda, KDS e informes lo enseñen sin cambios. Se cambia
   con `PATCH /api/pedidos/:id { apodo }` (vacío lo quita); un `nombre` con el
   prefijo completo también vale y no lo duplica.
-- Si existe una zona activa llamada **Barra**, manda en los precios de los
-  grupos (recargo y precio propio, como en una mesa de esa zona) y el informe
-  por zona los agrupa como Barra. Sin zona Barra, precio normal y
+- Si existe una zona activa llamada **Barra**, manda en los precios de las
+  cuentas (recargo y precio propio, como en una mesa de esa zona) y el informe
+  por zona las agrupa como Barra. Sin zona Barra, precio normal y
   `zona_nombre: "Barra"` para el informe. Al **pasar/juntar a una mesa**
   (`POST /pedidos/:id/mover`) se limpia `barra_numero` y el número queda libre;
   la previsualización recalcula lo sin enviar a la zona destino como siempre.
@@ -173,14 +173,14 @@ POST /api/barra/grupos/:id/quitar   { linea_id }
   va a una estación de cocina (`impresoras.es_cocina = 1`, la estación del
   producto o la de su familia; la llamada «Cocina» se marca sola al migrar
   y el resto se marca en Gestión → Impresoras) se envían en el toque:
-  comanda impresa en esa estación y tarjeta del grupo en el KDS. Las
+  comanda impresa en esa estación y tarjeta de la cuenta en el KDS. Las
   bebidas (estación Barra) y lo sin estación quedan pendientes, y una
   ración pendiente de antes no se arrastra: solo sale lo tocado. El
   catálogo y los favoritos traen `a_cocina` por producto para pintarlo.
 - Corregir una consumición es quitar **una unidad** con
   `POST /barra/grupos/:id/quitar`: pendiente se borra o baja la cantidad;
   si ya salió a cocina y aún no está lista, se anula esa unidad (auditoría,
-  aviso de anulación en la tarjeta KDS del grupo y comanda de anulación
+  aviso de anulación en la tarjeta KDS de la cuenta y comanda de anulación
   impresa), y lo puede hacer el camarero. Listo o servido ya no se toca
   desde Barra: encargado desde la cuenta completa, como siempre. Cobrar
   exacto/tarjeta y partir al cobrar son `POST /pedidos/:id/cobrar` (con
@@ -232,8 +232,8 @@ GET   /api/pedidos/:id/ticket     → { texto }   texto del ticket (o de la prof
 El pedido completo:
 
 ```json
-{ "id": 12, "mesa_id": 3, "mesa_nombre": "3", "barra_numero": null, "apodo": "solo grupos de barra",
-  "color": "solo grupos de barra", "estado": "abierto|cobrado|anulado", "comensales": 2,
+{ "id": 12, "mesa_id": 3, "mesa_nombre": "3", "barra_numero": null, "apodo": "solo cuentas de barra",
+  "color": "solo cuentas de barra", "estado": "abierto|cobrado|anulado", "comensales": 2,
   "subtotal": 3590, "descuento_pct": 0, "descuento": 0, "total": 3590, "pagado": 0, "pendiente": 3590,
   "version": 7, "usuario_nombre": "Laura", "abierto_en": "...", "serie": null, "numero": null,
   "lineas": [{ "id", "producto_id", "nombre", "cantidad", "precio_unitario", "impuesto_pct",
@@ -646,7 +646,7 @@ Cada mensaje tiene la forma `{ "tipo": "...", "datos": {...}, "ts": 176538960000
 | tipo | datos | Qué hacer |
 |------|-------|-----------|
 | `sala` | `{}` | Recargar `GET /api/sala` |
-| `barra` | `{}` | Recargar `GET /api/barra` y favoritos (grupos, consumiciones y cobros) |
+| `barra` | `{}` | Recargar `GET /api/barra` y favoritos (cuentas, consumiciones y cobros) |
 | `pedido` | `{ id, mesa_id, barra_numero, estado, version }` | Si tienes ese pedido abierto y la `version` es distinta, recargarlo. Si `estado` no es `abierto`, cerrarlo |
 | `catalogo` | `{ tabla, id }` | Sincronizar el catálogo |
 | `caja` | `{ turno_id }` | Recargar el estado de la caja |
