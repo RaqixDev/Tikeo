@@ -442,6 +442,26 @@ const MIGRACIONES = [
       ALTER TABLE lineas_pedido ADD COLUMN precio_manual INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    version: 9,
+    nombre: 'barra por grupos',
+    // Un grupo de barra es un pedido sin mesa con barra_numero: el número
+    // que se canta en la barra («Barra 7»). El índice único parcial impide
+    // dos grupos abiertos con el mismo número; al cobrarse o anularse, el
+    // número queda libre y se reutiliza el más bajo disponible. El apodo
+    // opcional vive en pedidos.nombre como «Barra 7 · Los de la gorra»
+    // para que ticket, comanda, cocina e informes lo enseñen sin cambios.
+    // OJO: la v8 ya quedó quemada por la 0.3b de alérgenos descartada (ver
+    // repararPreciosZona en db/index.js); esta migración es la v9, nueva,
+    // y no depende de las columnas de la v8, así que se aplica igual sobre
+    // una base con la v8 quemada.
+    sql: `
+      ALTER TABLE pedidos ADD COLUMN barra_numero INTEGER;
+      CREATE UNIQUE INDEX idx_pedido_abierto_barra ON pedidos(barra_numero)
+        WHERE estado = 'abierto' AND barra_numero IS NOT NULL;
+      CREATE INDEX idx_lineas_producto_fecha ON lineas_pedido(producto_id, creado_en);
+    `,
+  },
 ];
 
 module.exports = { MIGRACIONES };

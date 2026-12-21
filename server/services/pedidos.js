@@ -1,6 +1,7 @@
 const { err, entero, numero, texto, ahora, validarTiempo, NOMBRES_TIEMPO } = require('../util');
 const { textoTicket, textoComanda, textoCambio } = require('./impresion');
 const { precioProductoZona, precioMenuZona, zonaDePedido } = require('./preciosZona');
+const { colorBarra, nombreGrupo, apodoDeNombre } = require('./barra');
 
 const ROLES = { camarero: 1, encargado: 2, admin: 3 };
 const tieneRol = (ctx, rol) => ROLES[ctx.usuario.rol] >= ROLES[rol];
@@ -49,6 +50,14 @@ class ServicioPedidos {
       id
     );
     if (!p) throw err.noEncontrado('Pedido no encontrado');
+    // Zona efectiva: mesa, foto del grupo de barra o zona Barra actual.
+    const zonaEfectiva = zonaDePedido(this.db, id);
+    p.zona_id = zonaEfectiva.zona_id;
+    p.zona_nombre = zonaEfectiva.zona_nombre;
+    if (p.barra_numero != null) {
+      p.apodo = apodoDeNombre(p.barra_numero, p.nombre);
+      p.color = colorBarra(p.barra_numero);
+    }
     p.lineas = this.db
       .all(
         `SELECT l.*, u.nombre AS usuario_nombre FROM lineas_pedido l
@@ -65,7 +74,7 @@ class ServicioPedidos {
 
   listarAbiertos() {
     return this.db.all(
-      `SELECT p.id, p.mesa_id, p.nombre, p.total, p.comensales, p.abierto_en, p.cuenta_impresa, p.version,
+      `SELECT p.id, p.mesa_id, p.barra_numero, p.nombre, p.total, p.comensales, p.abierto_en, p.cuenta_impresa, p.version,
               m.nombre AS mesa_nombre, u.nombre AS usuario_nombre
        FROM pedidos p LEFT JOIN mesas m ON m.id = p.mesa_id LEFT JOIN usuarios u ON u.id = p.usuario_id
        WHERE p.estado = 'abierto' ORDER BY p.abierto_en`
@@ -129,10 +138,11 @@ class ServicioPedidos {
 
   notificar(...ids) {
     for (const id of new Set(ids.filter(Boolean))) {
-      const p = this.db.get('SELECT id, mesa_id, estado, version FROM pedidos WHERE id = ?', id);
+      const p = this.db.get('SELECT id, mesa_id, barra_numero, estado, version FROM pedidos WHERE id = ?', id);
       this.eventos.emitir('pedido', p || { id, estado: 'eliminado' });
     }
     this.eventos.emitir('sala', {});
+    this.eventos.emitir('barra', {});
   }
 
   turnoAbierto() {
@@ -173,8 +183,20 @@ class ServicioPedidos {
       this.comprobarVersion(p, datos.version);
       if (datos.comensales !== undefined)
         this.db.run('UPDATE pedidos SET comensales = ? WHERE id = ?', entero(datos.comensales, 'comensales', { min: 0 }), id);
-      if (datos.nombre !== undefined)
-        this.db.run('UPDATE pedidos SET nombre = ? WHERE id = ?', texto(datos.nombre, 'nombre', { opcional: true, max: 60 }), id);
+      if (datos.nombre !== undefined || datos.apodo !== undefined) {
+        const crudo = datos.apodo !== undefined ? datos.apodo : datos.nombre;
+        if (p.barra_numero != null) {
+          // Grupo de barra: lo que llega es el apodo (opcional); el nombre
+          // guardado conserva «Barra N · apodo» para ticket/comanda/KDS.
+          const apodo = apodoDeNombre(p.barra_numero,
+            texto(crudo, 'apodo', { opcional: true, max: 60 }) || '');
+          this.db.run('UPDATE pedidos SET nombre = ? WHERE id = ?',
+            nombreGrupo(p.barra_numero, apodo.slice(0, 40)), id);
+        } else {
+          this.db.run('UPDATE pedidos SET nombre = ? WHERE id = ?',
+            texto(crudo, 'nombre', { opcional: true, max: 60 }), id);
+        }
+      }
       if (datos.notas !== undefined)
         this.db.run('UPDATE pedidos SET notas = ? WHERE id = ?', texto(datos.notas, 'notas', { opcional: true, max: 500 }), id);
       if (datos.descuento_pct !== undefined) {
@@ -926,6 +948,11 @@ class ServicioPedidos {
     const lineas = Array.isArray(datos.lineas) && datos.lineas.length ? datos.lineas.map((x) => entero(x, 'línea')) : null;
     const p = this.abierto(id);
     if (p.mesa_id === destinoMesa) throw err.peticion('El pedido ya está en esa mesa');
+    // La previsualización valida igual que confirmar: un traspaso parcial
+    // de una cuenta con pagos a cuenta se avisa ya aquí, con el mismo
+    // mensaje que dará mover, y no al confirmar.
+    if (lineas && this.db.get('SELECT 1 AS x FROM pagos WHERE pedido_id = ?', id))
+      throw err.conflicto('No se pueden traspasar líneas de una cuenta con pagos a cuenta');
     const mesa = this.db.get(`SELECT m.*, z.nombre AS zona_nombre FROM mesas m
       JOIN zonas z ON z.id = m.zona_id WHERE m.id = ? AND m.activa = 1`, destinoMesa);
     if (!mesa) throw err.noEncontrado('Mesa destino no encontrada');
@@ -999,7 +1026,9 @@ class ServicioPedidos {
       const cambiosPrecio = this.recalcarLineasZona(viajan, mesa.zona_id);
 
       if (!destino && !lineas) {
-        this.db.run('UPDATE pedidos SET mesa_id = ?, zona_id = ?, zona_nombre = ?, version = version + 1 WHERE id = ?',
+        // Pasar a mesa (también desde un grupo de barra): deja de ser
+        // grupo, el número de barra queda libre para el siguiente.
+        this.db.run('UPDATE pedidos SET mesa_id = ?, barra_numero = NULL, zona_id = ?, zona_nombre = ?, version = version + 1 WHERE id = ?',
           destinoMesa, mesa.zona_id, mesa.zona_nombre, id);
         destinoId = id;
         this.recalcular(destinoId);
@@ -1028,7 +1057,8 @@ class ServicioPedidos {
         destinoId, destinoId);
       this.comprobarPagadoZona(finalDestino.total, finalDestino.pagado, mesa.zona_nombre);
       this.auditar(ctx, 'mover', 'pedido', id, {
-        mesa_destino: destinoMesa, zona_destino: mesa.zona_nombre, lineas, cambios_precio: cambiosPrecio,
+        mesa_destino: destinoMesa, zona_destino: mesa.zona_nombre, lineas,
+        barra_numero_origen: p.barra_numero ?? null, cambios_precio: cambiosPrecio,
       });
     });
     this.notificar(id, destinoId);

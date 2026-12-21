@@ -93,7 +93,7 @@ const TABLAS = {
       recargo_valor: T.numero,
     },
     // catalogo: el recargo cambia precios; sala: el plano muestra las zonas.
-    activo: 'activa', orden: 'orden, nombre', rol: 'encargado', evento: ['catalogo', 'sala'],
+    activo: 'activa', orden: 'orden, nombre', rol: 'encargado', evento: ['catalogo', 'sala', 'barra'],
     antesDeGuardar: (db, id, datos, valores) => {
       const actual = id ? db.get('SELECT recargo_tipo, recargo_valor FROM zonas WHERE id = ?', id) : null;
       const tipo = valores.recargo_tipo ?? actual?.recargo_tipo ?? 'ninguno';
