@@ -2962,7 +2962,7 @@ async function servidorPropio() {
   return { srv: s, api: apiS, admin, camarero };
 }
 
-test('barra por grupos: número, color, apodo, precio zona Barra y sala', async () => {
+test('cuentas de barra: número, color, apodo, precio zona Barra y sala', async () => {
   const { srv: srvB, api: apiB, admin, camarero } = await servidorPropio();
   try {
     const sala0 = (await apiB('GET', '/sala', null, admin)).datos;
@@ -2976,7 +2976,7 @@ test('barra por grupos: número, color, apodo, precio zona Barra y sala', async 
     const cafe = cat.productos.find((p) => p.nombre === 'Café solo'); // 1,40
     await apiB('PUT', `/productos/${cafe.id}`, { precios_zona: { [zonaBarra.id]: 200 } }, admin);
 
-    // +Nuevo grupo sin teclear: número y color derivados, sin apodo.
+    // +Nueva cuenta sin teclear: número y color derivados, sin apodo.
     let r = await apiB('POST', '/barra/grupos', {}, camarero);
     assert.equal(r.estado, 201);
     const g1 = r.datos;
@@ -3298,6 +3298,7 @@ test('barra: las raciones salen solas a cocina al tocarlas y las bebidas no', as
     r = await apiC('POST', `/barra/grupos/${pm.id}/lineas`,
       { lineas: [{ producto_id: croquetas.id }] }, camarero);
     assert.equal(r.estado, 409);
+    assert.equal(r.datos.error, 'Esa cuenta no es de barra');
   } finally {
     await srvC.cerrar();
   }
@@ -3350,10 +3351,11 @@ test('barra: corregir una ración ya en cocina anula una unidad y avisa a cocina
     const sigue = (await apiQ('GET', `/pedidos/${g.id}`, null, admin)).datos;
     assert.equal(sigue.lineas.find((l) => l.id === croq[1].id).estado, 'enviado', 'no se anuló nada');
 
-    // Línea de otro grupo o inexistente: 404.
+    // Línea de otra cuenta o inexistente: 404.
     const g2 = (await apiQ('POST', '/barra/grupos', {}, camarero)).datos;
     r = await apiQ('POST', `/barra/grupos/${g2.id}/quitar`, { linea_id: croq[1].id }, camarero);
     assert.equal(r.estado, 404);
+    assert.equal(r.datos.error, 'Línea no encontrada en esta cuenta');
 
     // Línea enviada de cantidad 2: corregir parte la línea, una anulada
     // y la otra sigue en cocina.

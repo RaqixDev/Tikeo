@@ -97,7 +97,7 @@ class ServicioBarra {
     return n;
   }
 
-  // +Nuevo grupo: sin teclear nada. { apodo? } opcional. Nace con los
+  // +Nueva cuenta: sin teclear nada. { apodo? } opcional. Nace con los
   // precios de la zona Barra si existe (foto zona_id/zona_nombre para el
   // informe); si no existe zona Barra, precio normal y zona_nombre
   // «Barra» para que el informe lo agrupe como barra y no como venta
@@ -133,7 +133,7 @@ class ServicioBarra {
   grupoAbierto(id) {
     const p = this.pedidos.abierto(id);
     if (p.barra_numero == null)
-      throw err.conflicto('Esa cuenta no es un grupo de barra');
+      throw err.conflicto('Esa cuenta no es de barra');
     return p;
   }
 
@@ -180,7 +180,7 @@ class ServicioBarra {
         `SELECT l.*, COALESCE(i.es_cocina, 0) AS estacion_cocina, i.nombre AS impresora_nombre
          FROM lineas_pedido l LEFT JOIN impresoras i ON i.id = l.impresora_id
          WHERE l.id = ? AND l.pedido_id = ?`, lineaId, id);
-      if (!l) throw err.noEncontrado('Línea no encontrada en este grupo');
+      if (!l) throw err.noEncontrado('Línea no encontrada en esta cuenta');
       if (l.menu_instancia || l.menu_es_base)
         throw err.conflicto('Un menú se corrige desde la cuenta completa');
       if (l.estado === 'anulado') throw err.conflicto('Esa consumición ya está anulada');

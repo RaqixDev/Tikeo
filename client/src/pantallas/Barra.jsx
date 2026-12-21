@@ -7,7 +7,7 @@ import Cobro, { asegurarCaja } from './Cobro';
 import { SelectorMesa } from './Sala';
 import { ModalSeleccionLineas, ModalModificadores } from './Pedido';
 
-// Barra por grupos: una cuenta por grupo, sin teclear al abrirla. A la
+// Barra: una cuenta por cliente o grupo, sin teclear al abrirla. A la
 // izquierda las tarjetas por antigüedad (color del número, total,
 // consumiciones y minutos: ámbar desde ~35, rojo desde ~50); a la derecha
 // la cuenta seleccionada con favoritos dinámicos de un toque, la carta por
@@ -63,7 +63,7 @@ export default function Barra() {
   const seleccionado = grupos.find((g) => g.pedido_id === seleccionId) || null;
   const cuenta = detalle && detalle.id === seleccionId ? detalle : null;
 
-  // Al entrar se selecciona el grupo más antiguo; si el seleccionado se
+  // Al entrar se selecciona la cuenta más antigua; si el seleccionado se
   // cobra o se mueve desde otro terminal, se pasa al siguiente.
   useEffect(() => {
     if (!datos) return;
@@ -163,7 +163,7 @@ export default function Barra() {
     if (!seleccionado) return;
     const n = await ui.pedirTexto({
       titulo: `Apodo de Barra ${seleccionado.numero}`,
-      mensaje: 'Opcional, para reconocer al grupo (p. ej. «Los de la gorra»). Vacío lo quita.',
+      mensaje: 'Opcional, para reconocer la cuenta (p. ej. «Los de la gorra»). Vacío lo quita.',
       inicial: seleccionado.apodo || '',
     });
     if (n === undefined) return;
@@ -208,7 +208,7 @@ export default function Barra() {
 
   const eliminarVacio = async () => {
     if (!seleccionado) return;
-    const r = await ejecutar(() => post(`/pedidos/${seleccionado.pedido_id}/anular`, { motivo: 'grupo vacío' }));
+    const r = await ejecutar(() => post(`/pedidos/${seleccionado.pedido_id}/anular`, { motivo: 'cuenta vacía' }));
     if (r) { setSeleccionId(null); setDetalle(null); recargarBarra(); }
   };
 
@@ -253,14 +253,14 @@ export default function Barra() {
         <div className="barra-cab">
           <h1>Barra</h1>
           <span className="barra-cab-info">
-            {grupos.length} {grupos.length === 1 ? 'grupo abierto' : 'grupos abiertos'} · ordenados por antigüedad
+            {grupos.length} {grupos.length === 1 ? 'cuenta abierta' : 'cuentas abiertas'} · ordenadas por antigüedad
           </span>
-          <button className="btn barra-nuevo" onClick={nuevoGrupo}>＋ Nuevo grupo</button>
+          <button className="btn barra-nuevo" onClick={nuevoGrupo}>＋ Nueva cuenta</button>
         </div>
         {grupos.length === 0 ? (
           <div className="barra-vacia">
-            <p>No hay grupos en la barra.</p>
-            <button className="btn barra-nuevo btn-xl" onClick={nuevoGrupo}>＋ Nuevo grupo</button>
+            <p>No hay cuentas en la barra.</p>
+            <button className="btn barra-nuevo btn-xl" onClick={nuevoGrupo}>＋ Nueva cuenta</button>
             <p className="texto-suave">Se abre sin teclear: Barra {datos.siguiente_numero}, con su color.</p>
           </div>
         ) : (
@@ -294,7 +294,7 @@ export default function Barra() {
       <aside className="barra-cuenta-panel">
         {!seleccionado ? (
           <div className="barra-sin-seleccion texto-suave">
-            {grupos.length ? 'Toca un grupo para ver su cuenta.' : 'Abre un grupo para empezar a apuntar consumiciones.'}
+            {grupos.length ? 'Toca una cuenta para verla.' : 'Abre una cuenta para empezar a apuntar consumiciones.'}
           </div>
         ) : (<>
           <div className="barra-cuenta-cab">
@@ -306,7 +306,7 @@ export default function Barra() {
               <span className="barra-cuenta-hace">abierta hace {duracion(seleccionado.abierto_en)}</span>
             </div>
             <div className="barra-cuenta-botones">
-              <button className="btn btn-peq" onClick={apodo} title="Poner o quitar el apodo del grupo">✎ Apodo</button>
+              <button className="btn btn-peq" onClick={apodo} title="Poner o quitar el apodo de la cuenta">✎ Apodo</button>
               <button className="btn btn-peq" title="Abrir la cuenta completa (menús, notas, descuento, anular…)"
                 onClick={() => ir('pedido', { pedidoId: seleccionado.pedido_id, volverA: 'barra' })}>
                 Cuenta ⤢
@@ -411,7 +411,7 @@ export default function Barra() {
           </div>
           {vacio ? (
             <button className="btn btn-peligro btn-bloque" onClick={eliminarVacio}>
-              Eliminar grupo vacío
+              Eliminar cuenta vacía
             </button>
           ) : (
             <div className="barra-secundarias">

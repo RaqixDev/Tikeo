@@ -120,11 +120,11 @@ export default function Sala() {
         <div className="resumen-sala">
           <div><span className="texto-suave">Mesas ocupadas</span><b>{ocupadas.length}</b></div>
           <div><span className="texto-suave">Comensales</span><b>{ocupadas.reduce((s, m) => s + (m.comensales || 0), 0)}</b></div>
-          <div><span className="texto-suave">Grupos en barra</span><b>{barra.grupos}</b></div>
+          <div><span className="texto-suave">Cuentas en barra</span><b>{barra.grupos}</b></div>
           <div><span className="texto-suave">Abierto</span><b>{euros(totalAbierto)}</b></div>
         </div>
         <button className="btn btn-bloque" onClick={() => ir('barra')}>
-          🍺 Barra{barra.grupos ? ` · ${barra.grupos} ${barra.grupos === 1 ? 'grupo' : 'grupos'} · ${euros(barra.total)}` : ''}
+          🍺 Barra{barra.grupos ? ` · ${barra.grupos} ${barra.grupos === 1 ? 'cuenta' : 'cuentas'} · ${euros(barra.total)}` : ''}
         </button>
         <h3>Ventas sin mesa</h3>
         <div className="lista-cuentas">
